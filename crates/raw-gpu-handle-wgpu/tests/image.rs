@@ -50,12 +50,7 @@ async fn copy_into_wgpu_texture() {
 }
 
 async fn check_pixels(wgpu_copy: bool) {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..Default::default()
-    });
-    let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
-    let (device, queue) = adapters.iter().find_map(|a| bridge::open(a).ok()).unwrap();
+    let (device, queue) = open_device().await;
     // The guard pins all Vulkan objects. No wgpu calls or concurrent queue
     // submissions occur while ash records and submits these commands.
     unsafe {
@@ -118,39 +113,14 @@ async fn check_pixels(wgpu_copy: bool) {
         let transfer = src.export().unwrap();
         if wgpu_copy {
             drop(hal);
-            let texture = bridge::Device(&device)
-                .copy_external_image(&queue, transfer)
-                .unwrap();
-            assert!(
-                texture
-                    .usage()
-                    .contains(wgpu::TextureUsages::TEXTURE_BINDING)
-            );
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: 256 * 9,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_buffer(
-                texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(256),
-                        rows_per_image: None,
-                    },
-                },
-                texture.size(),
-            );
-            queue.submit([encoder.finish()]);
-            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            for row in buffer.get_mapped_range(..).chunks_exact(256) {
-                assert_eq!(&row[..68], [255, 0, 255, 255].repeat(17));
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("RGH_IMAGE_CHILD").is_some() {
+                use std::os::{fd::AsFd, unix::net::UnixDatagram};
+                let tx = UnixDatagram::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
+                raw_gpu_handle_ash::ipc::send_image(&tx, transfer).unwrap();
+                return;
             }
+            verify_texture(&device, &queue, transfer);
             return;
         }
         let dst = owner.import(transfer).unwrap();
@@ -231,4 +201,79 @@ async fn check_pixels(wgpu_copy: bool) {
         d.free_memory(mem, None);
         assert_eq!(bytes, [255, 0, 255, 255].repeat(17 * 9));
     }
+}
+
+async fn open_device() -> (wgpu::Device, wgpu::Queue) {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..Default::default()
+    });
+    let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
+    adapters.iter().find_map(|a| bridge::open(a).ok()).unwrap()
+}
+
+// The caller supplies a fully released image from this test's trusted producer.
+unsafe fn verify_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    transfer: raw_gpu_handle::vulkan::ImageTransfer,
+) {
+    unsafe {
+        let texture = bridge::Device(device)
+            .copy_external_image(queue, transfer)
+            .unwrap();
+        assert!(
+            texture
+                .usage()
+                .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+        );
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256 * 9,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        queue.submit([encoder.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        for row in buffer.get_mapped_range(..).chunks_exact(256) {
+            assert_eq!(&row[..68], [255, 0, 255, 255].repeat(17));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires external RGBA8 images across two Vulkan processes"]
+async fn child_image_to_wgpu() {
+    use std::{
+        os::{fd::OwnedFd, unix::net::UnixDatagram},
+        process::{Command, Stdio},
+    };
+    let (rx, tx) = UnixDatagram::pair().unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "copy_into_wgpu_texture"])
+        .env("RGH_IMAGE_CHILD", "1")
+        .stdin(Stdio::from(OwnedFd::from(tx)))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    rx.set_nonblocking(true).unwrap();
+    let transfer = raw_gpu_handle_ash::ipc::receive_image(&rx).unwrap();
+    let (device, queue) = open_device().await;
+    // Private socket pair inherited only by the known producer above.
+    unsafe { verify_texture(&device, &queue, transfer) }
 }

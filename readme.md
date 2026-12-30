@@ -82,7 +82,11 @@ layout, allowed uses, lifetime and synchronization rules. A dma-buf and a
 Vulkan opaque FD have different contracts even though both use file descriptors.
 For IPC, transfer a real OS handle (for example via SCM_RIGHTS), authenticate
 the peer and version the metadata separately. On Linux, `raw_gpu_handle_ash::ipc` sends the
-RGH1 buffer descriptor and one FD in a Unix datagram. Run
+one descriptor and one FD per Unix datagram. Use `send` / `receive` for
+buffers (RGH1), `send_image` / `receive_image` for images (RGI1), and
+`send_semaphore` / `receive_semaphore` for semaphore references (RGS1).
+Each receiver rejects mismatched types. Sending consumes the handle even if
+the socket operation fails. The transport does not submit waits or signals. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
 child that exits before the parent imports them. Never import untrusted input. Zero-copy wgpu external image import, automatic queue synchronization, concurrent sharing
 and Windows IPC remain future work.
@@ -113,6 +117,8 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 # On Linux with a compatible Vulkan implementation
 cargo test --locked --workspace -- --include-ignored
+# Read pixels in wgpu after the Vulkan producer process exits
+cargo test --locked -p raw-gpu-handle-wgpu --test image child_image_to_wgpu -- --ignored
 ```
 
 ## License
