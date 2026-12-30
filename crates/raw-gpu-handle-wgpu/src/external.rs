@@ -20,13 +20,29 @@ pub enum Error {
 /// Open a default wgpu device with opaque handle support. Synchronization
 /// extensions are independent and deliberately not requested.
 pub fn open(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), Error> {
+    open_with_extensions(adapter, false)
+}
+
+/// Request external semaphore support in addition to memory. This does not
+/// enable timeline features or arrange queue waits on the caller's behalf.
+pub fn open_with_semaphores(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), Error> {
+    open_with_extensions(adapter, true)
+}
+
+fn open_with_extensions(
+    adapter: &wgpu::Adapter,
+    sync: bool,
+) -> Result<(wgpu::Device, wgpu::Queue), Error> {
     let desc = wgpu::DeviceDescriptor::default();
-    let extension = raw_gpu_handle_ash::EXTENSION;
+    let mut extensions = vec![raw_gpu_handle_ash::EXTENSION];
+    if sync {
+        extensions.push(raw_gpu_handle_ash::SEMAPHORE_EXTENSION)
+    }
     let device = unsafe {
         let hal = adapter.as_hal::<Api>().ok_or(Error::Unsupported)?;
         let caps = hal.physical_device_capabilities();
         if caps.properties().api_version < ash::vk::API_VERSION_1_1
-            || !caps.supports_extension(extension)
+            || extensions.iter().any(|e| !caps.supports_extension(e))
         {
             return Err(Error::Unsupported);
         }
@@ -34,8 +50,10 @@ pub fn open(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), Erro
             desc.required_features,
             &desc.memory_hints,
             Some(Box::new(move |args| {
-                if !args.extensions.contains(&extension) {
-                    args.extensions.push(extension)
+                for extension in extensions.iter().copied() {
+                    if !args.extensions.contains(&extension) {
+                        args.extensions.push(extension)
+                    }
                 }
             })),
         )
@@ -117,6 +135,19 @@ mod tests {
         let adapters = tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        for adapter in &adapters {
+            let hal = unsafe { adapter.as_hal::<Api>() }.unwrap();
+            if !hal
+                .physical_device_capabilities()
+                .supports_extension(raw_gpu_handle_ash::SEMAPHORE_EXTENSION)
+            {
+                drop(hal);
+                assert!(matches!(
+                    open_with_semaphores(adapter),
+                    Err(Error::Unsupported)
+                ));
+            }
+        }
         let (device, _queue) = adapters.iter().find_map(|a| open(a).ok()).unwrap();
         let wrapper = Device(&device);
         wrapper

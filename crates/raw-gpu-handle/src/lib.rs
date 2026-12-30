@@ -49,6 +49,8 @@ pub mod vulkan {
         pub memory_type: u32,
     }
     pub type Transfer = External<Buffer<Dedicated>, Opaque>;
+    /// Opaque binary or timeline semaphore with origin identity.
+    pub type SemaphoreTransfer = External<(DeviceId, super::Semaphore), Opaque>;
 }
 
 /// A byte range inside an allocation. Use [`Region::new`] before binding memory.

@@ -82,7 +82,7 @@ For IPC, transfer a real OS handle (for example via SCM_RIGHTS), authenticate
 the peer and version the metadata separately. On Linux, `raw_gpu_handle_ash::ipc` sends the
 RGH1 buffer descriptor and one FD in a Unix datagram. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
-child that exits before the parent imports them. Never import untrusted input. External images, semaphore operations, concurrent sharing
+child that exits before the parent imports them. Never import untrusted input. External images, automatic queue synchronization, concurrent sharing
 and Windows IPC remain future work.
 
 ## Checks
@@ -111,3 +111,13 @@ at your option.
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
 dual licensed as above, without any additional terms or conditions.
+## External synchronization
+
+For Vulkan, request `raw_gpu_handle_wgpu::open_with_semaphores` or enable
+`raw_gpu_handle_ash::SEMAPHORE_EXTENSION` on your own device. Check external
+semaphore properties for the intended type and create the source with
+`VkExportSemaphoreCreateInfo` and `SEMAPHORE_KIND`. Use `Device::export_semaphore`
+and `Device::import_semaphore` with a fresh matching destination. The import
+is permanent. Binary and timeline payloads are supported at the ash API
+boundary. Timeline use requires the corresponding device feature. The caller
+must submit waits and signals and handle ownership and layout transitions.
