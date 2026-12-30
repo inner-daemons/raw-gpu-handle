@@ -19,13 +19,55 @@ use thiserror::Error;
 
 pub use raw_gpu_handle;
 
+// Select the `windows` crate release via exactly one `windows-0-XX` feature.
+// Whichever is chosen is aliased to `windows` so the rest of the crate is
+// version-agnostic.
+#[cfg(all(windows, feature = "windows-0-58"))]
+extern crate windows_0_58 as windows;
+#[cfg(all(windows, feature = "windows-0-59"))]
+extern crate windows_0_59 as windows;
+#[cfg(all(windows, feature = "windows-0-60"))]
+extern crate windows_0_60 as windows;
+#[cfg(all(windows, feature = "windows-0-61"))]
+extern crate windows_0_61 as windows;
+#[cfg(all(windows, feature = "windows-0-62"))]
+extern crate windows_0_62 as windows;
+#[cfg(all(windows, feature = "windows-0-101"))]
+extern crate windows_0_101 as windows;
+
+#[cfg(all(windows, not(any(feature = "windows-0-58", feature = "windows-0-59", feature = "windows-0-60", feature = "windows-0-61", feature = "windows-0-62", feature = "windows-0-101"))))]
+compile_error!(
+    "raw-gpu-handle-d3d12: enable exactly one `windows-0-XX` feature to select the `windows` crate version"
+);
+
+#[cfg(all(windows, any(
+    all(feature = "windows-0-58", feature = "windows-0-59"),
+    all(feature = "windows-0-58", feature = "windows-0-60"),
+    all(feature = "windows-0-58", feature = "windows-0-61"),
+    all(feature = "windows-0-58", feature = "windows-0-62"),
+    all(feature = "windows-0-58", feature = "windows-0-101"),
+    all(feature = "windows-0-59", feature = "windows-0-60"),
+    all(feature = "windows-0-59", feature = "windows-0-61"),
+    all(feature = "windows-0-59", feature = "windows-0-62"),
+    all(feature = "windows-0-59", feature = "windows-0-101"),
+    all(feature = "windows-0-60", feature = "windows-0-61"),
+    all(feature = "windows-0-60", feature = "windows-0-62"),
+    all(feature = "windows-0-60", feature = "windows-0-101"),
+    all(feature = "windows-0-61", feature = "windows-0-62"),
+    all(feature = "windows-0-61", feature = "windows-0-101"),
+    all(feature = "windows-0-62", feature = "windows-0-101")
+)))]
+compile_error!(
+    "raw-gpu-handle-d3d12: multiple `windows-0-XX` features enabled; enable exactly one (a dependency may be forcing a different `windows` version than yours)"
+);
+
 /// Errors returned by Direct3D 12 external handle operations.
 #[derive(Debug, Error)]
 pub enum Error {
     /// Underlying Win32 / COM / Direct3D 12 error.
     #[cfg(windows)]
     #[error("Direct3D 12 / Win32 error: {0}")]
-    Windows(#[from] windows_core::Error),
+    Windows(#[from] windows::core::Error),
 
     /// Physical adapter LUID mismatch between exporter and importer.
     #[error("incompatible GPU adapter LUID for D3D12 handle import")]

@@ -23,8 +23,8 @@ pollster.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 pollster.workspace = true
-raw-gpu-handle-d3d12.workspace = true
-windows = { workspace = true, features = [
+raw-gpu-handle-d3d12 = { workspace = true, features = ["windows-0-62"] }
+windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_Dxgi",

@@ -15,8 +15,21 @@ categories.workspace = true
 raw-gpu-handle.workspace = true
 thiserror.workspace = true
 
+# The `windows` crate is a public dependency (its COM types appear in this
+# crate's API), and different `windows` releases are not type-compatible. To
+# avoid locking users to one release, exactly one `windows-0-XX` feature must be
+# enabled, selecting which `windows` release to use. All of these releases are
+# verified to compile; D3D12-relevant API has not changed between them.
+[features]
+windows-0-58 = ["dep:windows_0_58"]
+windows-0-59 = ["dep:windows_0_59"]
+windows-0-60 = ["dep:windows_0_60"]
+windows-0-61 = ["dep:windows_0_61"]
+windows-0-62 = ["dep:windows_0_62"]
+windows-0-101 = ["dep:windows_0_101"]
+
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = [
+windows_0_58 = { package = "windows", version = "0.58", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_Dxgi",
@@ -24,4 +37,43 @@ windows = { workspace = true, features = [
     "Win32_Security",
     "Win32_System_Threading",
 ] }
-windows-core.workspace = true
+windows_0_59 = { package = "windows", version = "0.59", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+windows_0_60 = { package = "windows", version = "0.60", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+windows_0_61 = { package = "windows", version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+windows_0_62 = { package = "windows", version = "0.62", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+windows_0_101 = { package = "windows", version = "0.101", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
