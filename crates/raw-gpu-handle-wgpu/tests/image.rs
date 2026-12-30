@@ -40,12 +40,22 @@ unsafe fn submit(hal: &wgpu::hal::vulkan::Device, record: impl FnOnce(vk::Comman
 #[tokio::test]
 #[ignore = "requires Vulkan external RGBA8 images"]
 async fn import_external_pixels() {
+    check_pixels(false).await
+}
+
+#[tokio::test]
+#[ignore = "requires Vulkan external RGBA8 images"]
+async fn copy_into_wgpu_texture() {
+    check_pixels(true).await
+}
+
+async fn check_pixels(wgpu_copy: bool) {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         ..Default::default()
     });
     let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
-    let (device, _queue) = adapters.iter().find_map(|a| bridge::open(a).ok()).unwrap();
+    let (device, queue) = adapters.iter().find_map(|a| bridge::open(a).ok()).unwrap();
     // The guard pins all Vulkan objects. No wgpu calls or concurrent queue
     // submissions occur while ash records and submits these commands.
     unsafe {
@@ -106,6 +116,43 @@ async fn import_external_pixels() {
             );
         });
         let transfer = src.export().unwrap();
+        if wgpu_copy {
+            drop(hal);
+            let texture = bridge::Device(&device)
+                .copy_external_image(&queue, transfer)
+                .unwrap();
+            assert!(
+                texture
+                    .usage()
+                    .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+            );
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 256 * 9,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: None,
+                    },
+                },
+                texture.size(),
+            );
+            queue.submit([encoder.finish()]);
+            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            for row in buffer.get_mapped_range(..).chunks_exact(256) {
+                assert_eq!(&row[..68], [255, 0, 255, 255].repeat(17));
+            }
+            return;
+        }
         let dst = owner.import(transfer).unwrap();
         let size = 17 * 9 * 4;
         let buffer = d
