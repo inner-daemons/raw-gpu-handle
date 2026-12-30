@@ -69,3 +69,8 @@ impl BorrowNative<metal::DeviceRef> for Device<'_> {
         Some(f(&device))
     }
 }
+
+#[cfg(target_vendor = "apple")]
+mod apple;
+#[cfg(target_vendor = "apple")]
+pub use apple::MetalError;
