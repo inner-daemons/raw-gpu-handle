@@ -48,6 +48,11 @@ pub mod vulkan {
         pub allocation_size: u64,
         pub memory_type: u32,
     }
+    /// Dedicated exclusive STORAGE_BUFFER | TRANSFER_SRC | TRANSFER_DST.
+    /// Release to EXTERNAL after initialization and acquire on the receiver.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Storage(pub Buffer<Dedicated>);
+    pub type StorageTransfer = External<Storage, Opaque>;
     pub type Transfer = External<Buffer<Dedicated>, Opaque>;
     /// Single-level, single-layer, single-sample optimal RGBA8_UNORM 2D
     /// image with exclusive TRANSFER_SRC | TRANSFER_DST usage. Release to

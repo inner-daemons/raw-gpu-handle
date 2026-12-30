@@ -104,6 +104,22 @@ the socket operation fails. The transport does not submit waits or signals. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
 child that exits before the parent imports them. Never import untrusted input. Automatic queue synchronization and concurrent sharing remain future work.
 
+## Storage buffers
+
+Use `unsafe { bridge.export_buffer(&queue, &source)? }` to snapshot a fully
+initialized wgpu COPY_SRC buffer, then `unsafe { bridge.import(transfer)? }`
+to acquire that allocation as a writable STORAGE | COPY_SRC | COPY_DST buffer.
+Serialize access to the queue. The original can be reused after export.
+For native producers, `create_storage` creates an uninitialized allocation.
+Complete the writes and release queue ownership to EXTERNAL before export.
+A native importer must acquire ownership before use.
+
+This GPU-written profile uses `vulkan::StorageTransfer` (RGH2). Use
+`send_typed` and `receive_typed::<raw_gpu_handle::vulkan::Storage>` on Linux.
+RGH1 is still the host-initialized, transfer-source-only profile. The two
+types cannot be substituted. The compute test in [image.rs](crates/raw-gpu-handle-wgpu/tests/image.rs)
+loads an imported texture and updates an imported storage buffer in WGSL.
+
 ## External images
 
 If the producer already owns a wgpu texture, call
