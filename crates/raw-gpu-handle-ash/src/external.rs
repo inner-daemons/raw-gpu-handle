@@ -306,3 +306,6 @@ mod tests {
         assert!(!compatible(&d, id, req));
     }
 }
+
+mod sync;
+pub use sync::{SEMAPHORE_EXTENSION, SEMAPHORE_KIND};
