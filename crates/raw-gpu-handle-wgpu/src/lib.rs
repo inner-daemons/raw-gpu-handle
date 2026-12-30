@@ -26,10 +26,10 @@ impl BorrowNative<metal::TextureRef> for Texture<'_> {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod fd;
-#[cfg(target_os = "linux")]
-pub use fd::*;
+#[cfg(any(windows, target_os = "linux"))]
+mod external;
+#[cfg(any(windows, target_os = "linux"))]
+pub use external::*;
 
 /// Scoped access to a wgpu device and its submission queue. Queue users must
 /// externally serialize submissions with wgpu and every other queue user.

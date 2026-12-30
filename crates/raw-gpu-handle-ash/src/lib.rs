@@ -1,8 +1,8 @@
 //! Vulkan interoperability profiles for ash.
-#[cfg(target_os = "linux")]
-mod fd;
-#[cfg(target_os = "linux")]
-pub use fd::*;
+#[cfg(any(windows, target_os = "linux"))]
+mod external;
+#[cfg(any(windows, target_os = "linux"))]
+pub use external::*;
 
 #[cfg(target_os = "linux")]
 pub mod ipc;

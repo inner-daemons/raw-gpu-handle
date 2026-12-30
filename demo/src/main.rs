@@ -1,15 +1,17 @@
-#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+#[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
 fn main() {
-    eprintln!("The opaque FD demo requires Linux. Run cargo test --workspace for portable checks.");
+    eprintln!(
+        "The opaque handle demo requires Linux. Run cargo test --workspace for portable checks."
+    );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     round_trip(std::env::args().nth(1).as_deref()).await
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     use raw_gpu_handle::{Export, Import};
     use raw_gpu_handle_wgpu as bridge;
@@ -27,9 +29,11 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
                 None
             }
         })
-        .ok_or("no Vulkan adapter with opaque FD support")?;
+        .ok_or("no Vulkan adapter with opaque handle support")?;
     let bridge = bridge::Device(&device);
+    #[cfg(target_os = "linux")]
     use raw_gpu_handle_ash::ipc;
+    #[cfg(target_os = "linux")]
     use std::{
         os::{
             fd::{AsFd, OwnedFd},
@@ -39,6 +43,7 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     };
     // The parent receives from a private socket pair. Only our own child
     // produces metadata, never an externally supplied socket or path.
+    #[cfg(target_os = "linux")]
     let receiver = if mode == Some("--ipc") {
         let (rx, tx) = UnixDatagram::pair()?;
         let status = Command::new(std::env::current_exe()?)
@@ -53,8 +58,13 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     } else {
         None
     };
+    #[cfg(windows)]
+    if mode.is_some() {
+        return Err("IPC mode requires Linux".into());
+    }
     for size in [4, 68, 4096] {
         let bytes: Vec<u8> = (0..size).map(|i| (i * 37 + 11) as u8).collect();
+        #[cfg(target_os = "linux")]
         let transfer = if let Some(rx) = &receiver {
             ipc::receive(rx)?
         } else {
@@ -66,7 +76,9 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
             }
             t
         };
-        // The producer has dropped. Only the FD retains the initialized payload.
+        #[cfg(windows)]
+        let transfer = bridge.with_ash(|ash| ash.upload(&bytes)?.export())??;
+        // The producer has dropped. Only the handle retains the initialized payload.
         let src = unsafe { bridge.import(transfer)? };
         let dst = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
@@ -87,14 +99,14 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
             return Err("imported bytes differ".into());
         }
         dst.unmap();
-        println!("ash → opaque FD → wgpu: {size} bytes verified");
+        println!("ash → opaque handle → wgpu: {size} bytes verified");
     }
     Ok(())
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[tokio::test]
-#[ignore = "requires a Vulkan device supporting opaque FD export and import"]
+#[ignore = "requires a Vulkan device supporting opaque handle export and import"]
 async fn external_buffer_round_trip() {
     round_trip(None).await.unwrap();
 }

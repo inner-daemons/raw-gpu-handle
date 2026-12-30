@@ -1,10 +1,11 @@
-use raw_gpu_handle::{Buffer, Import, OpaqueFd};
+use raw_gpu_handle::vulkan::Opaque;
+use raw_gpu_handle::{Buffer, Import};
 use raw_gpu_handle_ash::{Dedicated, Transfer};
 use wgpu::hal::vulkan::Api;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("requires Vulkan 1.1 and VK_KHR_external_memory_fd")]
+    #[error("requires Vulkan 1.1 and the platform external memory extension")]
     Unsupported,
     #[error("opening HAL device failed: {0:?}")]
     Open(wgpu::hal::DeviceError),
@@ -16,11 +17,11 @@ pub enum Error {
     TooLarge,
 }
 
-/// Open a default wgpu device with opaque FD support. Synchronization
+/// Open a default wgpu device with opaque handle support. Synchronization
 /// extensions are independent and deliberately not requested.
 pub fn open(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), Error> {
     let desc = wgpu::DeviceDescriptor::default();
-    let extension = ash::khr::external_memory_fd::NAME;
+    let extension = raw_gpu_handle_ash::EXTENSION;
     let device = unsafe {
         let hal = adapter.as_hal::<Api>().ok_or(Error::Unsupported)?;
         let caps = hal.physical_device_capabilities();
@@ -55,7 +56,7 @@ impl Device<'_> {
         let hal = unsafe { self.0.as_hal::<Api>() }.ok_or(Error::Unsupported)?;
         if !hal
             .enabled_device_extensions()
-            .contains(&ash::khr::external_memory_fd::NAME)
+            .contains(&raw_gpu_handle_ash::EXTENSION)
         {
             return Err(Error::Unsupported);
         }
@@ -70,7 +71,7 @@ impl Device<'_> {
     }
 }
 
-impl Import<Buffer<Dedicated>, OpaqueFd> for Device<'_> {
+impl Import<Buffer<Dedicated>, Opaque> for Device<'_> {
     type Resource = wgpu::Buffer;
     type Error = Error;
     /// # Safety
@@ -85,7 +86,7 @@ impl Import<Buffer<Dedicated>, OpaqueFd> for Device<'_> {
         let (buffer, memory) =
             self.with_ash(|device| unsafe { device.import(transfer).map(|a| a.into_raw()) })??;
         let desc = wgpu::BufferDescriptor {
-            label: Some("opaque FD import"),
+            label: Some("opaque handle import"),
             size,
             usage: wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
@@ -107,7 +108,7 @@ mod tests {
     use raw_gpu_handle::BorrowNative;
 
     #[test]
-    #[ignore = "requires Vulkan 1.1 with external memory FD"]
+    #[ignore = "requires Vulkan 1.1 with external memory"]
     fn native_handles_and_upload_errors() {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,

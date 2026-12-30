@@ -27,11 +27,20 @@ pub struct External<D, H> {
 #[derive(Debug)]
 pub struct OpaqueFd(pub std::os::fd::OwnedFd);
 
+/// Owned NT handle for Vulkan OPAQUE_WIN32, never a KMT handle.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct OpaqueWin32(pub std::os::windows::io::OwnedHandle);
+
 /// Vulkan 1.1 dedicated transfer-source profile, usable without linking ash.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod vulkan {
-    use super::{Buffer, DeviceId, External, OpaqueFd};
-    /// Dedicated opaque-FD allocation for an exclusive TRANSFER_SRC buffer.
+    #[cfg(unix)]
+    pub use super::OpaqueFd as Opaque;
+    #[cfg(windows)]
+    pub use super::OpaqueWin32 as Opaque;
+    use super::{Buffer, DeviceId, External};
+    /// Dedicated opaque allocation for an exclusive TRANSFER_SRC buffer.
     /// The whole logical buffer must be initialized and idle before transfer.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct Dedicated {
@@ -39,7 +48,7 @@ pub mod vulkan {
         pub allocation_size: u64,
         pub memory_type: u32,
     }
-    pub type Transfer = External<Buffer<Dedicated>, OpaqueFd>;
+    pub type Transfer = External<Buffer<Dedicated>, Opaque>;
 }
 
 /// A byte range inside an allocation. Use [`Region::new`] before binding memory.

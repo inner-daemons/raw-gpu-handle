@@ -1,8 +1,21 @@
-use ash::{khr::external_memory_fd, vk};
-use raw_gpu_handle::{Buffer, DeviceId, Export, External, Import, OpaqueFd, Region};
+#[cfg(target_os = "linux")]
+use ash::khr::external_memory_fd;
+use ash::vk;
+use raw_gpu_handle::vulkan::Opaque;
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+#[cfg(target_os = "linux")]
+pub const EXTENSION: &std::ffi::CStr = external_memory_fd::NAME;
+#[cfg(windows)]
+pub const EXTENSION: &std::ffi::CStr = ash::khr::external_memory_win32::NAME;
+#[cfg(windows)]
+const KIND: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32;
+use raw_gpu_handle::{Buffer, DeviceId, Export, External, Import, Region};
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
-const FD: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD;
+#[cfg(target_os = "linux")]
+const KIND: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD;
 const USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::TRANSFER_SRC;
 
 pub use raw_gpu_handle::vulkan::{Dedicated, Transfer};
@@ -11,7 +24,7 @@ pub use raw_gpu_handle::vulkan::{Dedicated, Transfer};
 pub enum Error {
     #[error("Vulkan failed: {0}")]
     Vulkan(#[from] vk::Result),
-    #[error("driver does not support the requested opaque FD operation")]
+    #[error("driver does not support the requested opaque handle operation")]
     Unsupported,
     #[error("no compatible host-visible coherent memory type")]
     MemoryType,
@@ -32,7 +45,7 @@ pub struct Device<'a> {
 impl<'a> Device<'a> {
     /// # Safety
     /// All objects must belong together, support Vulkan 1.1 or later and
-    /// remain live for 'a. Enable VK_KHR_external_memory_fd on the device.
+    /// remain live for 'a. Enable the platform external memory extension on the device.
     pub unsafe fn new(
         instance: &'a ash::Instance,
         physical: vk::PhysicalDevice,
@@ -70,7 +83,7 @@ impl<'a> Device<'a> {
         let mut props = vk::ExternalBufferProperties::default();
         let query = vk::PhysicalDeviceExternalBufferInfo::default()
             .usage(USAGE)
-            .handle_type(FD);
+            .handle_type(KIND);
         unsafe {
             self.instance
                 .get_physical_device_external_buffer_properties(self.physical, &query, &mut props)
@@ -82,7 +95,7 @@ impl<'a> Device<'a> {
         {
             return Err(Error::Unsupported);
         }
-        let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(FD);
+        let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(KIND);
         let info = vk::BufferCreateInfo::default()
             .size(size)
             .usage(USAGE)
@@ -119,7 +132,7 @@ impl<'a> Device<'a> {
             })
             .ok_or(Error::MemoryType)? as u32;
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(owner.buffer);
-        let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(FD);
+        let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(KIND);
         let info = vk::MemoryAllocateInfo::default()
             .allocation_size(req.size)
             .memory_type_index(index)
@@ -153,19 +166,30 @@ pub struct Upload<'a> {
     descriptor: Buffer<Dedicated>,
 }
 
-impl Export<Buffer<Dedicated>, OpaqueFd> for Upload<'_> {
+impl Export<Buffer<Dedicated>, Opaque> for Upload<'_> {
     type Error = Error;
     fn export(self) -> Result<Transfer, Error> {
         let dev = self.owner.device;
-        let ext = external_memory_fd::Device::new(dev.instance, dev.raw);
-        let info = vk::MemoryGetFdInfoKHR::default()
-            .memory(self.owner.memory)
-            .handle_type(FD);
-        let fd = unsafe { OwnedFd::from_raw_fd(ext.get_memory_fd(&info)?) };
-        // The exported FD retains the payload after the source objects drop.
+        #[cfg(windows)]
+        let handle = unsafe {
+            let ext = ash::khr::external_memory_win32::Device::new(dev.instance, dev.raw);
+            let info = vk::MemoryGetWin32HandleInfoKHR::default()
+                .memory(self.owner.memory)
+                .handle_type(KIND);
+            OwnedHandle::from_raw_handle(ext.get_memory_win32_handle(&info)? as _)
+        };
+        #[cfg(target_os = "linux")]
+        let handle = {
+            let ext = external_memory_fd::Device::new(dev.instance, dev.raw);
+            let info = vk::MemoryGetFdInfoKHR::default()
+                .memory(self.owner.memory)
+                .handle_type(KIND);
+            unsafe { OwnedFd::from_raw_fd(ext.get_memory_fd(&info)?) }
+        };
+        // The exported handle retains the payload after the source objects drop.
         Ok(External {
             descriptor: self.descriptor,
-            handle: OpaqueFd(fd),
+            handle: Opaque(handle),
         })
     }
 }
@@ -208,7 +232,7 @@ fn compatible(d: &Buffer<Dedicated>, id: DeviceId, req: vk::MemoryRequirements) 
         && req.memory_type_bits & (1 << d.memory.memory_type) != 0
 }
 
-impl<'a> Import<Buffer<Dedicated>, OpaqueFd> for Device<'a> {
+impl<'a> Import<Buffer<Dedicated>, Opaque> for Device<'a> {
     type Resource = Allocation<'a>;
     type Error = Error;
     unsafe fn import(&self, transfer: Transfer) -> Result<Allocation<'a>, Error> {
@@ -220,11 +244,16 @@ impl<'a> Import<Buffer<Dedicated>, OpaqueFd> for Device<'a> {
         if !compatible(&d, self.id(), req) {
             return Err(Error::Incompatible);
         }
-        let fd = transfer.handle.0;
+        let handle = transfer.handle.0;
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(owner.buffer);
+        #[cfg(windows)]
+        let mut import = vk::ImportMemoryWin32HandleInfoKHR::default()
+            .handle_type(KIND)
+            .handle(handle.as_raw_handle() as _);
+        #[cfg(target_os = "linux")]
         let mut import = vk::ImportMemoryFdInfoKHR::default()
-            .handle_type(FD)
-            .fd(fd.as_raw_fd());
+            .handle_type(KIND)
+            .fd(handle.as_raw_fd());
         let info = vk::MemoryAllocateInfo::default()
             .allocation_size(req.size)
             .memory_type_index(d.memory.memory_type)
@@ -233,7 +262,9 @@ impl<'a> Import<Buffer<Dedicated>, OpaqueFd> for Device<'a> {
         unsafe {
             owner.memory = self.raw.allocate_memory(&info, None)?;
             // Vulkan consumes the descriptor only on successful allocation.
-            let _ = fd.into_raw_fd();
+            // NT handles remain application-owned and close on drop.
+            #[cfg(target_os = "linux")]
+            let _ = handle.into_raw_fd();
             self.raw.bind_buffer_memory(owner.buffer, owner.memory, 0)?;
         }
         Ok(owner)
