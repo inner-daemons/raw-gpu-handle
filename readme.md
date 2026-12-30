@@ -24,7 +24,13 @@ the producer completes its host writes before the first GPU submission.
 
 **Windows** runs the same Vulkan buffer demo with VK_KHR_external_memory_win32
 and OPAQUE_WIN32. This uses owned NT handles, which the application closes
-after import. Windows IPC and KMT handles are unsupported.
+after import. Run `cargo run --locked -p demo -- --ipc` to receive
+buffers from a trusted child over private pipes. Only NT handles are supported.
+The `raw_gpu_handle_ipc::win32` module pairs 56 bytes of metadata with an
+8-byte source handle value. The receiver calls `receive` with an existing
+process handle that grants PROCESS_DUP_HANDLE. It must acknowledge duplication
+before the sender drops the source. Never accept offers from unknown peers
+or use the transmitted number as a local handle.
 
 **macOS** uses wgpu's Metal backend. The demo creates a 37 × 19 RGBA8 texture
 and a buffer in shared Metal storage, moves both objects into wgpu and checks
@@ -96,8 +102,7 @@ buffers (RGH1), `send_image` / `receive_image` for images (RGI1 transfer-only, R
 Each receiver rejects mismatched types. Sending consumes the handle even if
 the socket operation fails. The transport does not submit waits or signals. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
-child that exits before the parent imports them. Never import untrusted input. Automatic queue synchronization, concurrent sharing
-and Windows IPC remain future work.
+child that exits before the parent imports them. Never import untrusted input. Automatic queue synchronization and concurrent sharing remain future work.
 
 ## External images
 

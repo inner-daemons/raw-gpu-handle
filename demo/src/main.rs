@@ -1,7 +1,9 @@
+#[cfg(windows)]
+mod win32;
 #[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
 fn main() {
     eprintln!(
-        "The opaque handle demo requires Linux. Run cargo test --workspace for portable checks."
+        "The opaque handle demo requires Linux or Windows. Run cargo test --workspace for portable checks."
     );
 }
 
@@ -32,7 +34,7 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         .ok_or("no Vulkan adapter with opaque handle support")?;
     let bridge = bridge::Device(&device);
     #[cfg(target_os = "linux")]
-    use raw_gpu_handle_ash::ipc;
+    use raw_gpu_handle_ipc as ipc;
     #[cfg(target_os = "linux")]
     use std::{
         os::{
@@ -58,11 +60,14 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     } else {
         None
     };
+    let sizes = [4, 68, 4096];
     #[cfg(windows)]
-    if mode.is_some() {
-        return Err("IPC mode requires Linux".into());
-    }
-    for size in [4, 68, 4096] {
+    let mut receiver = if mode == Some("--ipc") {
+        Some(win32::collect(sizes.len())?)
+    } else {
+        None
+    };
+    for size in sizes {
         let bytes: Vec<u8> = (0..size).map(|i| (i * 37 + 11) as u8).collect();
         #[cfg(target_os = "linux")]
         let transfer = if let Some(rx) = &receiver {
@@ -77,7 +82,16 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
             t
         };
         #[cfg(windows)]
-        let transfer = bridge.with_ash(|ash| ash.upload(&bytes)?.export())??;
+        let transfer = if let Some(rx) = &mut receiver {
+            rx.next().ok_or("missing transfer")?
+        } else {
+            let t = bridge.with_ash(|ash| ash.upload(&bytes)?.export())??;
+            if mode == Some("--producer") {
+                win32::send(t)?;
+                continue;
+            }
+            t
+        };
         // The producer has dropped. Only the handle retains the initialized payload.
         let src = unsafe { bridge.import(transfer)? };
         let dst = device.create_buffer(&wgpu::BufferDescriptor {
