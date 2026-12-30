@@ -84,7 +84,7 @@ For IPC, transfer a real OS handle (for example via SCM_RIGHTS), authenticate
 the peer and version the metadata separately. On Linux, `raw_gpu_handle_ash::ipc` sends the
 RGH1 buffer descriptor and one FD in a Unix datagram. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
-child that exits before the parent imports them. Never import untrusted input. Direct wgpu external image import, automatic queue synchronization, concurrent sharing
+child that exits before the parent imports them. Never import untrusted input. Zero-copy wgpu external image import, automatic queue synchronization, concurrent sharing
 and Windows IPC remain future work.
 
 ## External images
@@ -95,8 +95,15 @@ with one level, layer and sample, and transfer source and destination usage.
 Initialize the full image and release queue ownership to EXTERNAL in GENERAL
 layout. Complete the submission before exporting. Import on a matching device
 and acquire from EXTERNAL before reading. The test verifies every pixel after
-destroying the source. The imported object is an ash image. Wrapping it as
-a wgpu texture would also require preserving wgpu's tracked layout.
+destroying the source. The imported object is an ash image.
+
+To sample the pixels in wgpu, call
+`unsafe { raw_gpu_handle_wgpu::Device(&device).copy_external_image(&queue, transfer)? }`.
+This consumes the transfer and returns an independent RGBA8 texture with
+TEXTURE_BINDING, COPY_SRC and COPY_DST usage. It copies on the GPU and blocks
+until the queue is idle. Use the same device and queue and exclude concurrent
+queue access throughout the call. A fresh wgpu destination avoids losing pixels
+to an initial layout transition on the external image.
 
 ## Checks
 
