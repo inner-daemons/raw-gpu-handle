@@ -74,8 +74,8 @@ let source = unsafe { bridge.import(transfer)? };
 
 Wrap a local producer or device and implement the core traits for a shared
 `External<Descriptor, Handle>` type. The [core crate](crates/raw-gpu-handle/src/lib.rs)
-defines the Vulkan profile without linking Vulkan. An implementation targeting
-that profile must agree on all of the following.
+defines Vulkan profiles without linking Vulkan. An implementation targeting
+the host-upload buffer profile (RGH1) must agree on all of the following.
 
 1. Use a dedicated Vulkan OPAQUE_FD or OPAQUE_WIN32 allocation bound at offset zero to an
    exclusive TRANSFER_SRC buffer with no creation flags. The logical byte
@@ -155,6 +155,18 @@ the transfer. Use the queue belonging to the importing device.
 
 ## Checks
 
+Run `./scripts/check.sh` for formatting, lint, docs and portable tests.
+Pass installed target triples as arguments to cross-check the adapters.
+For native Metal readback run `RGH_METAL=1 ./scripts/check.sh` on macOS.
+For Linux memory and image tests set `RGH_VULKAN=1` and select the desired
+Vulkan driver via `VK_DRIVER_FILES`. Optionally set `RGH_BINARY_ICD` and
+`RGH_TIMELINE_ICD` to driver manifest paths. Each requests a mandatory
+signal/wait round trip on the specified driver. For example, this lets
+lavapipe run the external memory tests and SwiftShader run binary semaphores
+on a machine without a discrete GPU.
+
+Individual checks
+
 ```sh
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -165,22 +177,6 @@ cargo test --locked --workspace -- --include-ignored
 cargo test --locked -p raw-gpu-handle-wgpu --test image child_image_to_wgpu -- --ignored
 ```
 
-## License
-
-Licensed under either of
-
-* Apache License, Version 2.0
-  ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
-* MIT license
-  ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
-
-at your option.
-
-## Contribution
-
-Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
-dual licensed as above, without any additional terms or conditions.
 ## External synchronization
 
 For Vulkan, request `raw_gpu_handle_wgpu::open_with_semaphores` or enable
@@ -215,3 +211,20 @@ own authenticated channel to transport those bytes and the corresponding OS
 handle together. Do not copy raw file descriptor numbers between processes.
 The decoder checks framing and dimensions. It cannot verify handle provenance,
 device compatibility, or completion of GPU work.
+
+## License
+
+Licensed under either of
+
+* Apache License, Version 2.0
+  ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
+* MIT license
+  ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+
+at your option.
+
+## Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.
