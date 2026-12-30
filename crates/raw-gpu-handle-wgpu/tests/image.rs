@@ -377,3 +377,117 @@ async fn wgpu_snapshot_survives_overwrite() {
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "requires external storage buffers and sampled images"]
+async fn shader_reads_snapshot_and_updates_imported_storage() {
+    let (device, queue) = open_device().await;
+    let bridge = bridge::Device(&device);
+    let src = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64,
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let data: Vec<_> = (0u32..16).flat_map(u32::to_le_bytes).collect();
+    queue.write_buffer(&src, 0, &data);
+    let size = wgpu::Extent3d {
+        width: 4,
+        height: 4,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+        mip_level_count: 1,
+        sample_count: 1,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        &data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(16),
+            rows_per_image: None,
+        },
+        size,
+    );
+    // All operations are serialized on this device. Both snapshots own
+    // independent memory and have completed their EXTERNAL release.
+    let transfer = unsafe { bridge.export_buffer(&queue, &src) }.unwrap();
+    let pixels = unsafe { bridge.export_texture(&queue, &texture) }.unwrap();
+    src.destroy();
+    texture.destroy();
+    #[cfg(target_os = "linux")]
+    let transfer = {
+        use raw_gpu_handle_ash::ipc;
+        let (a, b) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        ipc::send_typed(&a, transfer).unwrap();
+        ipc::receive_typed::<raw_gpu_handle::vulkan::Storage>(&b).unwrap()
+    };
+    let buffer = unsafe { bridge.import(transfer) }.unwrap();
+    let image = unsafe { bridge.import(pixels) }.unwrap();
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            r#"
+        @group(0) @binding(0) var<storage, read_write> words: array<u32>;
+        @group(0) @binding(1) var pixels: texture_2d<f32>;
+        @compute @workgroup_size(4,4)
+        fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+            let i = id.y * 4u + id.x;
+            let red = textureLoad(pixels, vec2<i32>(id.xy), 0).r;
+            words[i] = 3u * words[i] + u32(round(red * 255.0)) + 7u;
+        }
+    "#
+            .into(),
+        ),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let view = image.create_view(&Default::default());
+    let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+        ],
+    });
+    let dst = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    enc.copy_buffer_to_buffer(&buffer, 0, &dst, 0, 64);
+    queue.submit([enc.finish()]).unwrap();
+    dst.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let expected: Vec<_> = (0u32..16).flat_map(|i| (4 * i + 7).to_le_bytes()).collect();
+    assert_eq!(&*dst.get_mapped_range(..).unwrap(), expected);
+}

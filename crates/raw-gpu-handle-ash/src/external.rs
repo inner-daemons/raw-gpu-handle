@@ -18,7 +18,11 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 const KIND: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD;
 const USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::TRANSFER_SRC;
 
-pub use raw_gpu_handle::vulkan::{Dedicated, Transfer};
+pub use raw_gpu_handle::vulkan::{Dedicated, Storage, StorageTransfer, Transfer};
+
+fn storage_usage() -> vk::BufferUsageFlags {
+    USAGE | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::STORAGE_BUFFER
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -77,6 +81,7 @@ impl<'a> Device<'a> {
     fn create(
         &self,
         size: u64,
+        usage: vk::BufferUsageFlags,
         feature: vk::ExternalMemoryFeatureFlags,
     ) -> Result<(Allocation<'a>, vk::MemoryRequirements), Error> {
         if size == 0 || !size.is_multiple_of(4) {
@@ -84,7 +89,7 @@ impl<'a> Device<'a> {
         }
         let mut props = vk::ExternalBufferProperties::default();
         let query = vk::PhysicalDeviceExternalBufferInfo::default()
-            .usage(USAGE)
+            .usage(usage)
             .handle_type(KIND);
         unsafe {
             self.instance
@@ -100,7 +105,7 @@ impl<'a> Device<'a> {
         let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(KIND);
         let info = vk::BufferCreateInfo::default()
             .size(size)
-            .usage(USAGE)
+            .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .push_next(&mut external);
         let buffer = unsafe { self.raw.create_buffer(&info, None)? };
@@ -119,12 +124,42 @@ impl<'a> Device<'a> {
     /// is submitted, so the first GPU use can be on the importing device.
     pub fn upload(&self, bytes: &[u8]) -> Result<Upload<'a>, Error> {
         let size = bytes.len() as u64;
-        let (mut owner, req) = self.create(size, vk::ExternalMemoryFeatureFlags::EXPORTABLE)?;
+        let flags = vk::MemoryPropertyFlags::HOST_COHERENT | vk::MemoryPropertyFlags::HOST_VISIBLE;
+        let (owner, descriptor) = self.exportable(size, USAGE, flags)?;
+        unsafe {
+            let ptr = self
+                .raw
+                .map_memory(owner.memory, 0, size, vk::MemoryMapFlags::empty())?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast(), bytes.len());
+            self.raw.unmap_memory(owner.memory);
+        }
+        Ok(Upload { owner, descriptor })
+    }
+
+    /// Create an uninitialized storage buffer. Fill the entire buffer, release
+    /// ownership to EXTERNAL and finish the submission before export.
+    pub fn create_storage(&self, size: u64) -> Result<StorageBuffer<'a>, Error> {
+        let (owner, descriptor) =
+            self.exportable(size, storage_usage(), vk::MemoryPropertyFlags::empty())?;
+        Ok(StorageBuffer {
+            owner,
+            descriptor: Storage(descriptor),
+        })
+    }
+
+    fn exportable(
+        &self,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+        flags: vk::MemoryPropertyFlags,
+    ) -> Result<(Allocation<'a>, Buffer<Dedicated>), Error> {
+        let (mut owner, req) =
+            self.create(size, usage, vk::ExternalMemoryFeatureFlags::EXPORTABLE)?;
         let props = unsafe {
             self.instance
                 .get_physical_device_memory_properties(self.physical)
         };
-        let flags = vk::MemoryPropertyFlags::HOST_COHERENT | vk::MemoryPropertyFlags::HOST_VISIBLE;
+
         let index = props
             .memory_types_as_slice()
             .iter()
@@ -143,11 +178,6 @@ impl<'a> Device<'a> {
         unsafe {
             owner.memory = self.raw.allocate_memory(&info, None)?;
             self.raw.bind_buffer_memory(owner.buffer, owner.memory, 0)?;
-            let ptr = self
-                .raw
-                .map_memory(owner.memory, 0, size, vk::MemoryMapFlags::empty())?;
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast(), bytes.len());
-            self.raw.unmap_memory(owner.memory);
         }
         let memory = Dedicated {
             id: self.id(),
@@ -155,9 +185,25 @@ impl<'a> Device<'a> {
             memory_type: index,
         };
         let region = Region::new(0, size, req.size, req.alignment).ok_or(Error::Incompatible)?;
-        Ok(Upload {
-            owner,
-            descriptor: Buffer { memory, region },
+        Ok((owner, Buffer { memory, region }))
+    }
+}
+
+pub struct StorageBuffer<'a> {
+    owner: Allocation<'a>,
+    descriptor: Storage,
+}
+impl StorageBuffer<'_> {
+    pub fn buffer(&self) -> vk::Buffer {
+        self.owner.buffer
+    }
+}
+impl Export<Storage, Opaque> for StorageBuffer<'_> {
+    type Error = Error;
+    fn export(self) -> Result<StorageTransfer, Error> {
+        Ok(External {
+            descriptor: self.descriptor,
+            handle: self.owner.device.export_memory(self.owner.memory)?,
         })
     }
 }
@@ -222,9 +268,33 @@ impl<'a> Import<Buffer<Dedicated>, Opaque> for Device<'a> {
     type Resource = Allocation<'a>;
     type Error = Error;
     unsafe fn import(&self, transfer: Transfer) -> Result<Allocation<'a>, Error> {
+        self.import_buffer(transfer, USAGE)
+    }
+}
+
+impl<'a> Import<Storage, Opaque> for Device<'a> {
+    type Resource = Allocation<'a>;
+    type Error = Error;
+    unsafe fn import(&self, t: StorageTransfer) -> Result<Allocation<'a>, Error> {
+        self.import_buffer(
+            External {
+                descriptor: t.descriptor.0,
+                handle: t.handle,
+            },
+            storage_usage(),
+        )
+    }
+}
+impl<'a> Device<'a> {
+    fn import_buffer(
+        &self,
+        transfer: Transfer,
+        usage: vk::BufferUsageFlags,
+    ) -> Result<Allocation<'a>, Error> {
         let d = transfer.descriptor;
         let (mut owner, req) = self.create(
             d.region.length(),
+            usage,
             vk::ExternalMemoryFeatureFlags::IMPORTABLE,
         )?;
         if !compatible(&d, self.id(), req) {

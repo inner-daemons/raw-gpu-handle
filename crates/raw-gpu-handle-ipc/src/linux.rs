@@ -57,10 +57,13 @@ fn receive_frame(socket: &UnixDatagram) -> io::Result<([u8; 56], OpaqueFd)> {
     Ok((bytes, handle))
 }
 
-fn send_typed<D: Wire>(socket: &UnixDatagram, transfer: External<D, OpaqueFd>) -> io::Result<()> {
+pub fn send_typed<D: Wire>(
+    socket: &UnixDatagram,
+    transfer: External<D, OpaqueFd>,
+) -> io::Result<()> {
     send_frame(socket, transfer.descriptor.encode()?, transfer.handle)
 }
-fn receive_typed<D: Wire>(socket: &UnixDatagram) -> io::Result<External<D, OpaqueFd>> {
+pub fn receive_typed<D: Wire>(socket: &UnixDatagram) -> io::Result<External<D, OpaqueFd>> {
     let (frame, handle) = receive_frame(socket)?;
     Ok(External {
         descriptor: D::decode(&frame)?,

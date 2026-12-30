@@ -181,7 +181,7 @@ impl Import<raw_gpu_handle::vulkan::Rgba8Image, raw_gpu_handle::vulkan::Opaque> 
 
 // The caller owns exclusive queue access. The pool owns the command buffer
 // and is destroyed on every exit after creation.
-unsafe fn submit_native(
+pub(super) unsafe fn submit_native(
     hal: &wgpu::hal::vulkan::Device,
     record: impl FnOnce(vk::CommandBuffer),
 ) -> Result<(), vk::Result> {

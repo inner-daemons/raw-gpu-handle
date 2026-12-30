@@ -1,6 +1,7 @@
 //! GPU resource transfers between trusted peers.
 //! The wire format is RGH1, device and driver UUIDs, then little-endian
 //! allocation size (u64), memory type (u32) and buffer length (u64).
+//! RGH2 uses the same fields for GPU storage buffers released to EXTERNAL.
 //! RGI1 replaces length with width and height (u32 each). RGI2 adds SAMPLED usage. RGS1 uses
 //! the UUIDs followed by a kind byte (0 binary, 1 timeline), 11 reserved zero bytes
 //! and a little-endian u64 wait value. Binary wait values must be zero.
@@ -145,6 +146,22 @@ impl Wire for (DeviceId, Semaphore) {
     }
 }
 
+impl Wire for raw_gpu_handle::vulkan::Storage {
+    fn encode(&self) -> io::Result<[u8; 56]> {
+        let mut bytes = self.0.encode()?;
+        bytes[..4].copy_from_slice(b"RGH2");
+        Ok(bytes)
+    }
+    fn decode(bytes: &[u8; 56]) -> io::Result<Self> {
+        if &bytes[..4] != b"RGH2" {
+            return Err(invalid());
+        }
+        let mut frame = *bytes;
+        frame[..4].copy_from_slice(b"RGH1");
+        Ok(Self(Buffer::decode(&frame)?))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +185,9 @@ mod tests {
         assert_eq!(&bytes[..4], b"RGH1");
         assert_eq!(&bytes[36..44], &8192u64.to_le_bytes());
         assert_eq!(Buffer::decode(&bytes).unwrap(), d);
+        let storage = raw_gpu_handle::vulkan::Storage(d.clone());
+        assert!(Buffer::decode(&storage.encode().unwrap()).is_err());
+        assert!(raw_gpu_handle::vulkan::Storage::decode(&bytes).is_err());
         bytes[44] = 32;
         assert!(Buffer::decode(&bytes).is_err());
         bytes[44] = 3;

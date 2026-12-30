@@ -5,6 +5,8 @@ use wgpu::hal::vulkan::Api;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("expected nonempty COPY_SRC buffer with a multiple of four bytes")]
+    BufferProfile,
     #[error(
         "expected a single-layer, single-level, single-sample RGBA8Unorm 2D texture with COPY_SRC usage"
     )]
@@ -215,3 +217,4 @@ mod tests {
 }
 
 mod image;
+mod storage;
