@@ -1,0 +1,16 @@
+[package]
+name = "basic-interop"
+publish = false
+
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+raw-gpu-handle.workspace = true
+raw-gpu-handle-ash.workspace = true
+raw-gpu-handle-wgpu.workspace = true
+ash.workspace = true
+wgpu.workspace = true
+pollster.workspace = true

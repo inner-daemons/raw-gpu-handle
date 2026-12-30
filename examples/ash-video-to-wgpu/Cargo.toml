@@ -1,14 +1,16 @@
 [package]
-name = "demo"
+name = "ash-video-to-wgpu"
+publish = false
+
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-repository.workspace = true
 license.workspace = true
-keywords.workspace = true
 
 [dependencies]
 raw-gpu-handle.workspace = true
+raw-gpu-handle-ash.workspace = true
 raw-gpu-handle-wgpu.workspace = true
+ash.workspace = true
 wgpu.workspace = true
-tokio = { version = "1.48", features = ["full"] }
+pollster.workspace = true
