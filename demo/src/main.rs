@@ -114,36 +114,96 @@ async fn external_buffer_round_trip() {
 #[cfg(target_vendor = "apple")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use raw_gpu_handle::BorrowNative;
+    use raw_gpu_handle::{BorrowNative, External, Import};
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends: wgpu::Backends::METAL,
         ..Default::default()
     });
     let adapter = instance.request_adapter(&Default::default()).await?;
-    let (device, _queue) = adapter.request_device(&Default::default()).await?;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Metal native access"),
-        size: wgpu::Extent3d {
-            width: 37,
-            height: 19,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
+    let (device, queue) = adapter.request_device(&Default::default()).await?;
+    let bytes: Vec<u8> = (0..148 * 19).map(|i| (i * 37 + 5) as u8).collect();
+    let bridge = raw_gpu_handle_wgpu::Device(&device);
+    // Both constructors copy the input while bytes is live. Only the newly
+    // created resources escape the callback, never the borrowed device.
+    let (texture, buffer) = unsafe {
+        bridge.with_native(|d: &metal::DeviceRef| {
+            let desc = metal::TextureDescriptor::new();
+            desc.set_texture_type(metal::MTLTextureType::D2);
+            desc.set_width(37);
+            desc.set_height(19);
+            desc.set_pixel_format(metal::MTLPixelFormat::RGBA8Unorm);
+            desc.set_storage_mode(metal::MTLStorageMode::Shared);
+            desc.set_usage(metal::MTLTextureUsage::ShaderRead);
+            let t = d.new_texture(&desc);
+            t.replace_region(
+                metal::MTLRegion::new_2d(0, 0, 37, 19),
+                0,
+                bytes.as_ptr().cast(),
+                148,
+            );
+            let b = d.new_buffer_with_data(
+                bytes.as_ptr().cast(),
+                bytes.len() as _,
+                metal::MTLResourceOptions::StorageModeShared,
+            );
+            (t, b)
+        })
+    }
+    .ok_or("no Metal device")?;
+    // Fully written shared storage with no aliases or pending GPU work.
+    let texture = unsafe {
+        bridge.import(External {
+            descriptor: (),
+            handle: texture,
+        })?
+    };
+    let buffer = unsafe {
+        bridge.import(External {
+            descriptor: (),
+            handle: buffer,
+        })?
+    };
+    let offset = 256 * 19;
+    let dst = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: offset + buffer.size(),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
     });
-    // Read immutable metadata only. The native reference never escapes.
-    let dimensions = unsafe {
-        raw_gpu_handle_wgpu::Texture(&texture)
-            .with_native(|t: &metal::TextureRef| (t.width(), t.height()))
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &dst,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    enc.copy_buffer_to_buffer(&buffer, 0, &dst, offset, buffer.size());
+    queue.submit([enc.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    dst.map_async(wgpu::MapMode::Read, .., move |r| {
+        let _ = tx.send(r);
+    });
+    device.poll(wgpu::PollType::wait_indefinitely())?;
+    rx.recv()??;
+    let mapped = dst.get_mapped_range(..);
+    let (pixels, data) = mapped.split_at(offset as usize);
+    if data != bytes
+        || pixels
+            .chunks_exact(256)
+            .zip(bytes.chunks_exact(148))
+            .any(|(row, expected)| &row[..148] != expected)
+    {
+        return Err("Metal import readback mismatch".into());
     }
-    .ok_or("no Metal texture")?;
-    if dimensions != (37, 19) {
-        return Err("unexpected native texture dimensions".into());
-    }
-    println!("wgpu → Metal: 37 × 19 texture verified");
+    println!(
+        "Metal → wgpu: verified 37 × 19 RGBA8 texture and {} buffer bytes",
+        bytes.len()
+    );
     Ok(())
 }

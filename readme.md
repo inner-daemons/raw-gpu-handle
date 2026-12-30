@@ -26,9 +26,17 @@ the producer completes its host writes before the first GPU submission.
 and OPAQUE_WIN32. This uses owned NT handles, which the application closes
 after import. Windows IPC and KMT handles are unsupported.
 
-**macOS** uses wgpu's Metal backend. The demo creates a 37 × 19 texture and
-verifies the dimensions through a borrowed Metal texture. This exercises
-local native access. It does not export a texture to another process.
+**macOS** uses wgpu's Metal backend. The demo creates a 37 × 19 RGBA8 texture
+and a buffer in shared Metal storage, moves both objects into wgpu and checks
+the bytes after GPU readback. The import itself reuses native storage.
+
+Use `Import<(), metal::Texture>` or `Import<(), metal::Buffer>` on
+`raw_gpu_handle_wgpu::Device`. The native object describes itself, so the
+descriptor is `()`. The resource must be fully initialized, idle, exclusively
+owned and created on the same Metal device. Never retain a CPU pointer, view
+or heap alias for concurrent use. Texture imports accept single-level,
+single-sample shader-readable RGBA8Unorm 2D textures. This is local ownership
+transfer within one process.
 
 ## Choose a contract
 
@@ -88,7 +96,7 @@ buffers (RGH1), `send_image` / `receive_image` for images (RGI1), and
 Each receiver rejects mismatched types. Sending consumes the handle even if
 the socket operation fails. The transport does not submit waits or signals. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
-child that exits before the parent imports them. Never import untrusted input. Zero-copy wgpu external image import, automatic queue synchronization, concurrent sharing
+child that exits before the parent imports them. Never import untrusted input. Zero-copy wgpu Vulkan image import, automatic queue synchronization, concurrent sharing
 and Windows IPC remain future work.
 
 ## External images
