@@ -1,6 +1,7 @@
 [package]
 name = "raw-gpu-handle-wgpu"
-description = "raw-gpu-handle implementation for the `wgpu` crate"
+description = "wgpu integration for raw-gpu-handle (Vulkan & D3D12 buffers, textures, DMA-BUF, WebGPU ExternalTexture, and timeline semaphores)"
+readme = "../../readme.md"
 
 version.workspace = true
 edition.workspace = true
@@ -8,10 +9,24 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 raw-gpu-handle.workspace = true
+raw-gpu-handle-ash.workspace = true
 wgpu.workspace = true
+ash.workspace = true
+thiserror.workspace = true
 
-ash = "*"
-thiserror = "2.0"
+[dev-dependencies]
+pollster.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+pollster.workspace = true
+raw-gpu-handle-d3d12.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_System_Threading",
+] }
