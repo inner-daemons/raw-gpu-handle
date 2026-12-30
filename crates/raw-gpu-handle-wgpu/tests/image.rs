@@ -302,3 +302,78 @@ async fn child_image_to_wgpu() {
     let texture = unsafe { bridge::Device(&device).import(transfer).unwrap() };
     verify_texture(&device, &queue, texture);
 }
+
+#[tokio::test]
+#[ignore = "requires Vulkan external sampled RGBA8 images"]
+async fn wgpu_snapshot_survives_overwrite() {
+    let (device, queue) = open_device().await;
+    let size = wgpu::Extent3d {
+        width: 37,
+        height: 19,
+        depth_or_array_layers: 1,
+    };
+    let desc = wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    };
+    let src = device.create_texture(&desc);
+    let bytes: Vec<u8> = (0..37 * 19 * 4).map(|i| (i * 17 + i / 13) as u8).collect();
+    let write = |data: &[u8]| {
+        queue.write_texture(
+            src.as_image_copy(),
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(148),
+                rows_per_image: None,
+            },
+            size,
+        )
+    };
+    write(&bytes);
+    let bridge = bridge::Device(&device);
+    // Single queue user, all texels written. The snapshot is released and
+    // complete before the original is overwritten.
+    let transfer = unsafe { bridge.export_texture(&queue, &src) }.unwrap();
+    write(&vec![0; bytes.len()]);
+    let imported = unsafe { bridge.import(transfer) }.unwrap();
+    let dst = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 256 * 19 * 2,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    for (offset, texture) in [(0, &imported), (256 * 19, &src)] {
+        enc.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &dst,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+    }
+    queue.submit([enc.finish()]).unwrap();
+    dst.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let mapped = dst.get_mapped_range(..).unwrap();
+    for (row, data) in mapped.chunks_exact(256).enumerate() {
+        if row < 19 {
+            assert_eq!(&data[..148], &bytes[row * 148..(row + 1) * 148]);
+        } else {
+            assert_eq!(&data[..148], &[0; 148]);
+        }
+    }
+}

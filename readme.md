@@ -50,7 +50,7 @@ transfer within one process.
 | --- | --- | --- |
 | Use an object while the owner holds a guard | `BorrowNative<T>` | Vulkan and D3D12 devices, queues, buffers and textures, Metal devices, buffers and textures |
 | Transfer an initialized buffer | `Export`, `Import`, `vulkan::Transfer` | Linux and Windows ash export/import and wgpu Vulkan import |
-| Transfer an optimal RGBA8 image | `vulkan::ImageTransfer` | ash export/import and wgpu zero-copy import on Linux and Windows |
+| Transfer an optimal RGBA8 image | `vulkan::ImageTransfer` | ash export/import, wgpu snapshot export and zero-copy import on Linux and Windows |
 | Exchange synchronization payloads | `vulkan::SemaphoreTransfer` | ash binary and timeline semaphores |
 | Describe additional resources | `Texture`, `Plane` | Metadata only |
 
@@ -105,6 +105,14 @@ the socket operation fails. The transport does not submit waits or signals. Run
 child that exits before the parent imports them. Never import untrusted input. Automatic queue synchronization and concurrent sharing remain future work.
 
 ## External images
+
+If the producer already owns a wgpu texture, call
+`unsafe { raw_gpu_handle_wgpu::Device(&device).export_texture(&queue, &texture)? }`.
+The source must be fully initialized RGBA8Unorm with COPY_SRC, one layer,
+one mip level and one sample. The call makes a GPU snapshot in exportable
+memory, waits for completion and returns an RGI2 transfer. The original can
+then be changed or destroyed without changing the snapshot. Serialize all
+queue access during this operation.
 
 The [image transfer test](crates/raw-gpu-handle-wgpu/tests/image.rs) uses ash
 on a wgpu Vulkan device. The profile covers optimal RGBA8_UNORM 2D textures
