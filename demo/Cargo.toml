@@ -16,5 +16,5 @@ tokio = { version = "1.48", features = ["macros", "rt-multi-thread"] }
 [target.'cfg(target_vendor = "apple")'.dependencies]
 metal = "0.32"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-raw-gpu-handle-ash = { path = "../crates/raw-gpu-handle-ash" }
+[target.'cfg(any(windows,target_os = "linux"))'.dependencies]
+raw-gpu-handle-ipc = { path = "../crates/raw-gpu-handle-ipc" }

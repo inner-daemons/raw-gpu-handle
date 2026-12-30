@@ -177,7 +177,7 @@ version = "0.0.1"
 dependencies = [
  "metal",
  "raw-gpu-handle",
- "raw-gpu-handle-ash",
+ "raw-gpu-handle-ipc",
  "raw-gpu-handle-wgpu",
  "tokio",
  "wgpu",
@@ -781,6 +781,7 @@ version = "0.0.1"
 dependencies = [
  "raw-gpu-handle",
  "rustix",
+ "windows-sys",
 ]
 
 [[package]]
