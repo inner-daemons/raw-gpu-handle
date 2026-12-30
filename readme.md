@@ -155,3 +155,18 @@ and `Device::import_semaphore` with a fresh matching destination. The import
 is permanent. Binary and timeline payloads are supported at the ash API
 boundary. Timeline use requires the corresponding device feature. The caller
 must submit waits and signals and handle ownership and layout transitions.
+
+Query `Device::semaphore_capabilities` separately for binary and timeline
+payloads. A device may support local timeline operations while exposing only
+binary external handles. The adapters check the appropriate direction before
+calling the native import or export function.
+
+The semaphore tests report missing capabilities with `--nocapture`. To require
+an actual signal and wait, run the following separately on a Vulkan 1.2 driver
+with the matching opaque handle capability. These commands fail on unsupported
+drivers.
+
+```sh
+RGH_REQUIRE_SEMAPHORE=1 cargo test -p raw-gpu-handle-ash --test semaphore binary_payload -- --ignored
+RGH_REQUIRE_SEMAPHORE=1 cargo test -p raw-gpu-handle-ash --test semaphore timeline_payload -- --ignored
+```
