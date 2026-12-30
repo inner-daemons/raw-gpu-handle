@@ -42,7 +42,7 @@ transfer within one process.
 
 | Purpose | Core API | Implemented adapters |
 | --- | --- | --- |
-| Use an object while the owner holds a guard | `BorrowNative<T>` | wgpu Vulkan device, queue and image, Metal device and texture |
+| Use an object while the owner holds a guard | `BorrowNative<T>` | Vulkan and D3D12 devices, queues, buffers and textures, Metal devices, buffers and textures |
 | Transfer an initialized buffer | `Export`, `Import`, `vulkan::Transfer` | Linux and Windows ash export/import and wgpu Vulkan import |
 | Transfer an optimal RGBA8 image | `vulkan::ImageTransfer` | ash export/import and wgpu zero-copy import on Linux and Windows |
 | Exchange synchronization payloads | `vulkan::SemaphoreTransfer` | ash binary and timeline semaphores |
