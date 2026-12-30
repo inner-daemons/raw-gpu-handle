@@ -54,6 +54,8 @@ pub mod vulkan {
     /// EXTERNAL in GENERAL before export, acquire from EXTERNAL after import.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Rgba8Image {
+        /// Both endpoints must include SAMPLED in image creation iff true.
+        pub sampled: bool,
         pub memory: Dedicated,
         pub width: u32,
         pub height: u32,

@@ -1,5 +1,7 @@
 //! Local ownership transfer. Metal objects carry their own descriptors.
 use super::Device;
+use foreign_types::{ForeignType, ForeignTypeRef};
+use objc2::rc::Retained;
 use raw_gpu_handle::{External, Import};
 use wgpu::hal::metal::{Api, Device as Hal};
 
@@ -18,8 +20,8 @@ pub enum MetalError {
 impl Device<'_> {
     fn check_metal(&self, origin: &metal::DeviceRef) -> Result<(), MetalError> {
         let hal = unsafe { self.0.as_hal::<Api>() }.ok_or(MetalError::Device)?;
-        let device = hal.raw_device().lock();
-        if !std::ptr::eq::<metal::DeviceRef>(&**device, origin) {
+        let device = Retained::as_ptr(hal.raw_device());
+        if device.cast::<()>() != origin.as_ptr().cast::<()>() {
             return Err(MetalError::Device);
         }
         Ok(())
@@ -64,13 +66,27 @@ impl Import<(), metal::Texture> for Device<'_> {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         };
         // Ownership moves into the HAL object. No raw pointer outlives it.
         unsafe {
-            let native =
-                Hal::texture_from_raw(t, desc.format, metal::MTLTextureType::D2, 1, 1, size.into());
-            Ok(self.0.create_texture_from_hal::<Api>(native, &desc))
+            let native = Hal::texture_from_raw(
+                // Transfer the existing +1 Objective-C reference to objc2.
+                Retained::from_raw(t.into_ptr().cast()).expect("owned MTLTexture"),
+                desc.format,
+                objc2_metal::MTLTextureType::Type2D,
+                1,
+                1,
+                size.into(),
+                None,
+            );
+            Ok(self.0.create_texture_from_hal::<Api>(
+                native,
+                &desc,
+                wgpu::TextureUses::COPY_SRC,
+                true,
+            ))
         }
     }
 }
@@ -99,7 +115,9 @@ impl Import<(), metal::Buffer> for Device<'_> {
             mapped_at_creation: false,
         };
         unsafe {
-            let native = Hal::buffer_from_raw(b, size);
+            let native = Hal::buffer_from_raw(
+                Retained::from_raw(b.into_ptr().cast()).expect("owned MTLBuffer"),
+            );
             Ok(self.0.create_buffer_from_hal::<Api>(native, &desc))
         }
     }

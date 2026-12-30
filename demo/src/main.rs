@@ -15,9 +15,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     use raw_gpu_handle::{Export, Import};
     use raw_gpu_handle_wgpu as bridge;
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
-        ..Default::default()
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
     let (device, queue) = adapters
@@ -95,7 +95,7 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         });
         device.poll(wgpu::PollType::wait_indefinitely())?;
         rx.recv()??;
-        if *dst.get_mapped_range(..) != bytes[..] {
+        if *dst.get_mapped_range(..)? != bytes[..] {
             return Err("imported bytes differ".into());
         }
         dst.unmap();
@@ -115,9 +115,9 @@ async fn external_buffer_round_trip() {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     use raw_gpu_handle::{BorrowNative, External, Import};
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::METAL,
-        ..Default::default()
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = instance.request_adapter(&Default::default()).await?;
     let (device, queue) = adapter.request_device(&Default::default()).await?;
@@ -191,7 +191,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     device.poll(wgpu::PollType::wait_indefinitely())?;
     rx.recv()??;
-    let mapped = dst.get_mapped_range(..);
+    let mapped = dst.get_mapped_range(..)?;
     let (pixels, data) = mapped.split_at(offset as usize);
     if data != bytes
         || pixels

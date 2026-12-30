@@ -22,7 +22,10 @@ impl BorrowNative<ash::vk::Image> for Texture<'_> {
 impl BorrowNative<metal::TextureRef> for Texture<'_> {
     unsafe fn with_native<R>(&self, f: impl FnOnce(&metal::TextureRef) -> R) -> Option<R> {
         let guard = unsafe { self.0.as_hal::<wgpu::hal::metal::Api>()? };
-        Some(f(unsafe { guard.raw_handle() }))
+        use foreign_types::ForeignTypeRef;
+        // Both bindings refer to the same Objective-C MTLTexture protocol.
+        let ptr = std::ptr::from_ref(guard.raw_handle()).cast_mut().cast();
+        Some(f(unsafe { metal::TextureRef::from_ptr(ptr) }))
     }
 }
 
@@ -65,8 +68,11 @@ impl BorrowNative<ash::vk::Queue> for Device<'_> {
 impl BorrowNative<metal::DeviceRef> for Device<'_> {
     unsafe fn with_native<R>(&self, f: impl FnOnce(&metal::DeviceRef) -> R) -> Option<R> {
         let guard = unsafe { self.0.as_hal::<wgpu::hal::metal::Api>()? };
-        let device = guard.raw_device().lock();
-        Some(f(&device))
+        use foreign_types::ForeignTypeRef;
+        let ptr = objc2::rc::Retained::as_ptr(guard.raw_device())
+            .cast_mut()
+            .cast();
+        Some(f(unsafe { metal::DeviceRef::from_ptr(ptr) }))
     }
 }
 

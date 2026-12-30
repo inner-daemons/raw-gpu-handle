@@ -16,34 +16,10 @@ impl Device<'_> {
         queue: &wgpu::Queue,
         transfer: ImageTransfer,
     ) -> Result<wgpu::Texture, Error> {
-        let desc = transfer.descriptor;
-        let limit = self.0.limits().max_texture_dimension_2d;
-        if desc.width == 0 || desc.height == 0 || desc.width > limit || desc.height > limit {
-            return Err(Error::ImageSize);
-        }
-        let hal = unsafe { self.0.as_hal::<Api>() }.ok_or(Error::Unsupported)?;
-        if !hal
-            .enabled_device_extensions()
-            .contains(&raw_gpu_handle_ash::EXTENSION)
-        {
-            return Err(Error::Unsupported);
-        }
-        let raw = hal.raw_device();
-        let owner = unsafe {
-            raw_gpu_handle_ash::Device::new(
-                hal.shared_instance().raw_instance(),
-                hal.raw_physical_device(),
-                raw,
-            )
-        };
-        let source = unsafe { owner.import(transfer)? };
-        let size = wgpu::Extent3d {
-            width: desc.width,
-            height: desc.height,
-            depth_or_array_layers: 1,
-        };
+        let source = unsafe { self.import(transfer)? };
+        let size = source.size();
         let texture = self.0.create_texture(&wgpu::TextureDescriptor {
-            label: Some("external RGBA8 copy"),
+            label: None,
             size,
             mip_level_count: 1,
             sample_count: 1,
@@ -53,97 +29,159 @@ impl Device<'_> {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
-        // A partial write makes wgpu initialize the subresource and track it
-        // as COPY_DST. Wrapping the source directly would lose its GENERAL
-        // layout when wgpu transitions it from UNINITIALIZED.
         let mut encoder = self.0.create_command_encoder(&Default::default());
-        let zero = self.0.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 4,
-            usage: wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        encoder.copy_buffer_to_texture(
-            wgpu::TexelCopyBufferInfo {
-                buffer: &zero,
-                layout: Default::default(),
-            },
-            texture.as_image_copy(),
-            wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-        );
-        let submission = queue.submit([encoder.finish()]);
+        encoder.copy_texture_to_texture(source.as_image_copy(), texture.as_image_copy(), size);
+        let submission_index = queue.submit([encoder.finish()]).ok_or(Error::Unsupported)?;
         self.0
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: Some(submission_index),
                 timeout: None,
             })
             .map_err(Error::Poll)?;
-        {
-            let dst = unsafe { texture.as_hal::<Api>() }.ok_or(Error::Unsupported)?;
-            let range = vk::ImageSubresourceRange::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                .level_count(1)
-                .layer_count(1);
-            let acquire = vk::ImageMemoryBarrier::default()
-                .image(source.raw())
-                .subresource_range(range)
-                .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-                .dst_queue_family_index(hal.queue_family_index())
-                .old_layout(vk::ImageLayout::GENERAL)
-                .new_layout(vk::ImageLayout::GENERAL)
-                .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
-            let writes = vk::MemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
-            let layers = vk::ImageSubresourceLayers::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                .layer_count(1);
-            let region = vk::ImageCopy::default()
-                .src_subresource(layers)
-                .dst_subresource(layers)
-                .extent(vk::Extent3D {
-                    width: size.width,
-                    height: size.height,
-                    depth: 1,
-                });
-            // Leave the destination in the exact layout tracked by wgpu.
-            // The pinned wgpu defers encoder recording until finish, so
-            // mixing as_hal_mut and ordinary commands is unsupported here.
-            unsafe {
-                submit_copy(&hal, |cmd| {
+        Ok(texture)
+    }
+
+    /// Take ownership of an imported Vulkan image without copying pixels.
+    /// This blocks for queue acquisition and transfers destruction to wgpu.
+    ///
+    /// # Safety
+    /// The image must still be released to EXTERNAL in GENERAL, with valid
+    /// contents, no aliases and no pending work. Exclude concurrent queue
+    /// access and keep the device live throughout this operation.
+    pub unsafe fn acquire_image(
+        &self,
+        source: raw_gpu_handle_ash::Image<'_>,
+    ) -> Result<wgpu::Texture, Error> {
+        let desc = source.descriptor();
+        let limit = self.0.limits().max_texture_dimension_2d;
+        if desc.width > limit || desc.height > limit {
+            return Err(Error::ImageSize);
+        }
+        let hal = unsafe { self.0.as_hal::<Api>() }.ok_or(Error::Unsupported)?;
+        let raw = hal.raw_device();
+        if !source.is_imported() || source.device_handle() != raw.handle() {
+            return Err(raw_gpu_handle_ash::Error::Incompatible.into());
+        }
+        let size = wgpu::Extent3d {
+            width: desc.width,
+            height: desc.height,
+            depth_or_array_layers: 1,
+        };
+        let mut usage = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+        let mut uses = wgpu::TextureUses::COPY_SRC | wgpu::TextureUses::COPY_DST;
+        if desc.sampled {
+            usage |= wgpu::TextureUsages::TEXTURE_BINDING;
+            uses |= wgpu::TextureUses::RESOURCE;
+        }
+        let public = wgpu::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        };
+        let native = wgpu::hal::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: public.dimension,
+            format: public.format,
+            usage: uses,
+            memory_flags: wgpu::hal::MemoryFlags::empty(),
+            view_formats: vec![],
+            texture_binding_view_dimension: None,
+        };
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .level_count(1)
+            .layer_count(1);
+        let acquire = vk::ImageMemoryBarrier::default()
+            .image(source.raw())
+            .subresource_range(range)
+            .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+            .dst_queue_family_index(hal.queue_family_index())
+            .old_layout(vk::ImageLayout::GENERAL)
+            .new_layout(vk::ImageLayout::GENERAL)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+        let transition = vk::ImageMemoryBarrier::default()
+            .image(source.raw())
+            .subresource_range(range)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .old_layout(vk::ImageLayout::GENERAL)
+            .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+            .src_access_mask(vk::AccessFlags::TRANSFER_READ)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+        unsafe {
+            submit_acquire(&hal, |cmd| {
+                for barrier in [acquire, transition] {
                     raw.cmd_pipeline_barrier(
                         cmd,
                         vk::PipelineStageFlags::ALL_COMMANDS,
-                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::ALL_COMMANDS,
                         Default::default(),
-                        &[writes],
                         &[],
-                        &[acquire],
+                        &[],
+                        &[barrier],
                     );
-                    raw.cmd_copy_image(
-                        cmd,
-                        source.raw(),
-                        vk::ImageLayout::GENERAL,
-                        dst.raw_handle(),
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        &[region],
-                    );
-                })
-                .map_err(raw_gpu_handle_ash::Error::from)?;
-            }
+                }
+            })
+            .map_err(raw_gpu_handle_ash::Error::from)?;
+            // Pass both objects to HAL exactly once. COPY_SRC matches the
+            // completed transition and cleared=true preserves the contents.
+            let (image, memory) = source.into_raw();
+            let texture = hal.texture_from_raw(
+                image,
+                &native,
+                None,
+                wgpu::hal::vulkan::TextureMemory::Dedicated(memory),
+            );
+            Ok(self.0.create_texture_from_hal::<Api>(
+                texture,
+                &public,
+                wgpu::TextureUses::COPY_SRC,
+                true,
+            ))
         }
-        Ok(texture)
+    }
+}
+
+impl Import<raw_gpu_handle::vulkan::Rgba8Image, raw_gpu_handle::vulkan::Opaque> for Device<'_> {
+    type Resource = wgpu::Texture;
+    type Error = Error;
+    /// # Safety
+    /// Supply an authentic, fully initialized, idle image released to EXTERNAL
+    /// in GENERAL. Give wgpu exclusive ownership and serialize all queue access
+    /// for the duration of this call. Keep the device live.
+    unsafe fn import(&self, transfer: ImageTransfer) -> Result<wgpu::Texture, Error> {
+        let hal = unsafe { self.0.as_hal::<Api>() }.ok_or(Error::Unsupported)?;
+        if !hal
+            .enabled_device_extensions()
+            .contains(&raw_gpu_handle_ash::EXTENSION)
+        {
+            return Err(Error::Unsupported);
+        }
+        unsafe {
+            let owner = raw_gpu_handle_ash::Device::new(
+                hal.shared_instance().raw_instance(),
+                hal.raw_physical_device(),
+                hal.raw_device(),
+            );
+            self.acquire_image(owner.import(transfer)?)
+        }
     }
 }
 
 // The caller owns exclusive queue access. The pool owns the command buffer
 // and is destroyed on every exit after creation.
-unsafe fn submit_copy(
+unsafe fn submit_acquire(
     hal: &wgpu::hal::vulkan::Device,
     record: impl FnOnce(vk::CommandBuffer),
 ) -> Result<(), vk::Result> {
