@@ -22,6 +22,10 @@ same device and copies through wgpu into a separate readback buffer. It checks
 all bytes for three sizes. The transfer needs no external semaphore because
 the producer completes its host writes before the first GPU submission.
 
+**Windows** runs the same Vulkan buffer demo with VK_KHR_external_memory_win32
+and OPAQUE_WIN32. This uses owned NT handles, which the application closes
+after import. Windows IPC and KMT handles are unsupported.
+
 **macOS** uses wgpu's Metal backend. The demo creates a 37 × 19 texture and
 verifies the dimensions through a borrowed Metal texture. This exercises
 local native access. It does not export a texture to another process.
@@ -31,7 +35,7 @@ local native access. It does not export a texture to another process.
 | Purpose | Core API | Implemented adapters |
 | --- | --- | --- |
 | Use an object while the owner holds a guard | `BorrowNative<T>` | wgpu Vulkan device, queue and image, Metal device and texture |
-| Transfer an initialized buffer | `Export`, `Import`, `vulkan::Transfer` | Linux ash export/import and wgpu Vulkan import |
+| Transfer an initialized buffer | `Export`, `Import`, `vulkan::Transfer` | Linux and Windows ash export/import and wgpu Vulkan import |
 | Describe additional resources | `Texture`, `Plane`, `Semaphore` | Metadata only |
 
 A borrowed handle stays local. Never destroy it, retain it beyond the callback,
@@ -40,7 +44,7 @@ a guard is held. Externally synchronize queue use. A native device or queue
 handle cannot be sent to a different process by copying its address.
 
 For owned exchange, see the [Linux example](demo/src/main.rs) and
-[ash implementation](crates/raw-gpu-handle-ash/src/fd.rs). The central handoff is
+[ash implementation](crates/raw-gpu-handle-ash/src/external.rs). The central handoff is
 
 ```rust,ignore
 use raw_gpu_handle::{Export, Import};
@@ -57,7 +61,7 @@ Wrap a local producer or device and implement the core traits for a shared
 defines the Vulkan profile without linking Vulkan. An implementation targeting
 that profile must agree on all of the following.
 
-1. Use a dedicated Vulkan OPAQUE_FD allocation bound at offset zero to an
+1. Use a dedicated Vulkan OPAQUE_FD or OPAQUE_WIN32 allocation bound at offset zero to an
    exclusive TRANSFER_SRC buffer with no creation flags. The logical byte
    length is nonzero and divisible by four. Preserve the allocation size,
    memory type index, device UUID and driver UUID.
@@ -79,7 +83,7 @@ the peer and version the metadata separately. On Linux, `raw_gpu_handle_ash::ipc
 RGH1 buffer descriptor and one FD in a Unix datagram. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
 child that exits before the parent imports them. Never import untrusted input. External images, semaphore operations, concurrent sharing
-and Windows handle adapters remain future work.
+and Windows IPC remain future work.
 
 ## Checks
 
