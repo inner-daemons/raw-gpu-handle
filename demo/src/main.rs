@@ -1,47 +1,103 @@
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+fn main() {
+    eprintln!("The opaque FD demo requires Linux. Run cargo test --workspace for portable checks.");
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::main]
-async fn main() {
-    println!("Hello, world!");
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    round_trip().await
+}
+
+#[cfg(target_os = "linux")]
+async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    use raw_gpu_handle::{Export, Import};
+    use raw_gpu_handle_wgpu as bridge;
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        flags: wgpu::InstanceFlags::advanced_debugging(),
+        backends: wgpu::Backends::VULKAN,
         ..Default::default()
     });
-    let adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
-    let adapter = adapters
+    let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
+    let (device, queue) = adapters
         .iter()
-        .find(|a| raw_gpu_handle_wgpu::adapter_supports_external_resources(a))
-        .expect("No adapter found that supports external memory");
-    let (device, queue) =
-        raw_gpu_handle_wgpu::create_device(adapter, &wgpu::DeviceDescriptor::default());
-    let (externally_usable_buffer, import_info) = raw_gpu_handle_wgpu::create_and_export_buffer(
-        adapter.get_info().backend,
-        &device,
-        &wgpu::BufferDescriptor {
-            label: None,
-            size: 64,
-            usage: wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::STORAGE,
+        .find_map(|adapter| match bridge::open(adapter) {
+            Ok(pair) => Some(pair),
+            Err(e) => {
+                eprintln!("{}: {e}", adapter.get_info().name);
+                None
+            }
+        })
+        .ok_or("no Vulkan adapter with opaque FD support")?;
+    let bridge = bridge::Device(&device);
+    for size in [4, 68, 4096] {
+        let bytes: Vec<u8> = (0..size).map(|i| (i * 37 + 11) as u8).collect();
+        let transfer = bridge.with_ash(|ash| ash.upload(&bytes)?.export())??;
+        // The producer has dropped. Only the FD retains the initialized payload.
+        let src = unsafe { bridge.import(transfer)? };
+        let dst = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
-        },
-    );
-    let download_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: 64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-
-    let data = [0, 1, 2, 3, 5, 6, 7, 8];
-    queue.write_buffer(&externally_usable_buffer, 0, &data);
-    {
-        let mut cr = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        cr.copy_buffer_to_buffer(&externally_usable_buffer, 0, &download_buffer, 0, 8);
-        queue.submit(std::iter::once(cr.finish()));
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&src, 0, &dst, 0, size);
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        dst.map_async(wgpu::MapMode::Read, .., move |r| {
+            let _ = tx.send(r);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely())?;
+        rx.recv()??;
+        if *dst.get_mapped_range(..) != bytes[..] {
+            return Err("imported bytes differ".into());
+        }
+        dst.unmap();
+        println!("ash → opaque FD → wgpu: {size} bytes verified");
     }
-    download_buffer.map_async(wgpu::MapMode::Read, 0..8, |_| {});
-    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let range = download_buffer.get_mapped_range(0..8);
-    let slice: &[u8] = &range;
-    assert_eq!(&data, slice);
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+#[ignore = "requires a Vulkan device supporting opaque FD export and import"]
+async fn external_buffer_round_trip() {
+    round_trip().await.unwrap();
+}
+
+#[cfg(target_vendor = "apple")]
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use raw_gpu_handle::BorrowNative;
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::METAL,
+        ..Default::default()
+    });
+    let adapter = instance.request_adapter(&Default::default()).await?;
+    let (device, _queue) = adapter.request_device(&Default::default()).await?;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Metal native access"),
+        size: wgpu::Extent3d {
+            width: 37,
+            height: 19,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    // Read immutable metadata only. The native reference never escapes.
+    let dimensions = unsafe {
+        raw_gpu_handle_wgpu::Texture(&texture)
+            .with_native(|t: &metal::TextureRef| (t.width(), t.height()))
+    }
+    .ok_or("no Metal texture")?;
+    if dimensions != (37, 19) {
+        return Err("unexpected native texture dimensions".into());
+    }
+    println!("wgpu → Metal: 37 × 19 texture verified");
+    Ok(())
 }

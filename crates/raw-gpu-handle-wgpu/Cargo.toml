@@ -13,5 +13,14 @@ keywords.workspace = true
 raw-gpu-handle.workspace = true
 wgpu.workspace = true
 
-ash = "*"
+ash = "0.38"
 thiserror = "2.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-gpu-handle-ash = { path = "../raw-gpu-handle-ash" }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+metal = "0.32"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tokio = { version = "1.48", features = ["rt-multi-thread"] }

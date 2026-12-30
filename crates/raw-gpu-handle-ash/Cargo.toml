@@ -10,3 +10,7 @@ license.workspace = true
 keywords.workspace = true
 
 [dependencies]
+
+raw-gpu-handle.workspace = true
+ash = "0.38"
+thiserror = "2"

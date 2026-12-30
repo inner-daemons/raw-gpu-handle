@@ -1,49 +1,93 @@
-# `raw-gpu-handle`: a GPU API object interoperability library
+# raw-gpu-handle
 
-This library provides standard types for sharing GPU objects across APIs, such as Vulkan, DirectX, Cuda, and Metal. It also provides safety mechanisms to ensure that objects are reconstructed properly across API boundaries. The goal of the library is to ease interoperability between devices within a single process rather than between processes.
+A Rust experiment in sharing GPU resources between libraries that do not depend
+on each other. The core crate has no dependencies. Two libraries can agree on
+a descriptor, a transport and a set of ownership rules, then implement their
+sides independently. The API is experimental.
 
-Note that sharing `GPU` objects is always unsafe. Lifetime requirements for example cannot be enforced across APIs by this crate. The sender of objects cannot verify that the receiver will behave properly, and vice versa. `raw-gpu-handle` shouldn't be used in security critical applications.
+## Try it
 
-## Abstractions & safety mechanisms
-All safety mechanisms are simply rules that other libraries must follow. The `raw-gpu-handle` crate does not itself do any checks.
+Use Rust 1.88 or later. The workspace pins the wgpu revision because the
+adapters use its native HAL interfaces.
 
-### General
-All reconstructed objects must be reconstructed by the same driver. That means a semaphore created by an integrated device driver cannot be imported into a discrete or virtual device driver.
+```sh
+cargo run --locked -p demo
+```
 
-All imported objects cannot then be reexported normally. Rather, the same import handle must be reused.
+**Linux** needs Vulkan 1.1+, VK_KHR_external_memory_fd, opaque FD export and
+import for transfer-source buffers, and a compatible host-visible coherent
+memory type. Mesa lavapipe works. The demo writes a byte pattern with ash,
+exports a dedicated allocation, drops the producer, imports the FD on the
+same device and copies through wgpu into a separate readback buffer. It checks
+all bytes for three sizes. The transfer needs no external semaphore because
+the producer completes its host writes before the first GPU submission.
 
-The resource is destroyed when the logical device that originally created it destroys it. Other devices only destroy their reference to it.
+**macOS** uses wgpu's Metal backend. The demo creates a 37 × 19 texture and
+verifies the dimensions through a borrowed Metal texture. This exercises
+local native access. It does not export a texture to another process.
 
-### Semaphores
-Semaphores are the simplest objects. In order to be used properly, the semaphores must only be signalled on the device-side. Additionally, they must be timeline semaphores.
+## Choose a contract
 
-### Memory
-Because some objects may share the same memory object, memory is exported separately from objects (this is ignored on metal). Therefore, when buffers or textures are being exported, not only is the memory object needed, but also an offset, size, and alignment guarantees.
+| Purpose | Core API | Implemented adapters |
+| --- | --- | --- |
+| Use an object while the owner holds a guard | `BorrowNative<T>` | wgpu Vulkan device, queue and image, Metal device and texture |
+| Transfer an initialized buffer | `Export`, `Import`, `vulkan::Transfer` | Linux ash export/import and wgpu Vulkan import |
+| Describe additional resources | `Texture`, `Plane`, `Semaphore` | Metadata only |
 
-The information about memory location must also be shared, e.g. memory heap and type.
+A borrowed handle stays local. Never destroy it, retain it beyond the callback,
+or change resource state behind the owner's back. Avoid reentering wgpu while
+a guard is held. Externally synchronize queue use. A native device or queue
+handle cannot be sent to a different process by copying its address.
 
-Exportable or imported memory cannot be mapped.
+For owned exchange, see the [Linux example](demo/src/main.rs) and
+[ash implementation](crates/raw-gpu-handle-ash/src/fd.rs). The central handoff is
 
-### Buffers
+```rust,ignore
+use raw_gpu_handle::{Export, Import};
+let bridge = raw_gpu_handle_wgpu::Device(&device);
+let transfer = bridge.with_ash(|ash| ash.upload(&bytes)?.export())??;
+// The producer has released its objects, with no pending GPU work or aliases.
+let source = unsafe { bridge.import(transfer)? };
+```
 
-### Textures
-When reconstructing textures, more information is required. The texture format must match, as well texture type information (D2 vs D2array vs D3). Additionally, information about the memory alignment of rows/slices of textures must be given.
+### Implement another backend
 
-Textures cannot have mip levels, and cannot be multisampled (e.g. `VK_SAMPLE_COUNT_1_BIT = 1`). Textures must have 
+Wrap a local producer or device and implement the core traits for a shared
+`External<Descriptor, Handle>` type. The [core crate](crates/raw-gpu-handle/src/lib.rs)
+defines the Vulkan profile without linking Vulkan. An implementation targeting
+that profile must agree on all of the following.
 
-### Synchroniation
-Aside from semaphores, resource transfers (such as between queue families in vulkan) must be done when sharing data. Image layout transitions must also be done properly.
+1. Use a dedicated Vulkan OPAQUE_FD allocation bound at offset zero to an
+   exclusive TRANSFER_SRC buffer with no creation flags. The logical byte
+   length is nonzero and divisible by four. Preserve the allocation size,
+   memory type index, device UUID and driver UUID.
+2. Finish initialization of the entire logical range. Use the host-only
+   producer protocol above. Give the importer exclusive ownership. A resource
+   with pending device writes needs a separate synchronization protocol.
+3. Recheck capability, identity and memory requirements. The FD stays owned
+   by Rust on failure until Vulkan accepts it in a successful memory allocation.
+   Then Vulkan owns it, even if a later bind fails. A wgpu import is COPY_SRC
+   only and cannot be mapped.
+4. Treat import as unsafe. Matching metadata cannot prove provenance,
+   initialization or absence of aliases. Only accept trusted producers.
 
-## Supported platforms
+For a new profile, define a distinct owned handle type and specify the format,
+layout, allowed uses, lifetime and synchronization rules. A dma-buf and a
+Vulkan opaque FD have different contracts even though both use file descriptors.
+For IPC, transfer a real OS handle (for example via SCM_RIGHTS), authenticate
+the peer and version the metadata separately. This crate provides no wire format
+or IPC transport. External images, semaphore operations, concurrent sharing
+and Windows handle adapters remain future work.
 
-### Windows
-Raw objects are shared using `win32` handles. Supported APIs include Vulkan, DirectX, and Cuda.
+## Checks
 
-### Linux
-Raw objects are shared using unix file descriptors (`fd`'s). Supported APIs include Vulkan and Cuda.
-
-### MacOS
-Raw objects are shared using metal resource handles. Supported APIs include Metal and Vulkan.
+```sh
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+# On Linux with a compatible Vulkan implementation
+cargo test --locked --workspace -- --include-ignored
+```
 
 ## License
 

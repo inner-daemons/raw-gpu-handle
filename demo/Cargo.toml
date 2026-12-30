@@ -11,4 +11,7 @@ keywords.workspace = true
 raw-gpu-handle.workspace = true
 raw-gpu-handle-wgpu.workspace = true
 wgpu.workspace = true
-tokio = { version = "1.48", features = ["full"] }
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+metal = "0.32"
