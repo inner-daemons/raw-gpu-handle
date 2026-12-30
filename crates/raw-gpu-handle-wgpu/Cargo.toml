@@ -23,4 +23,4 @@ raw-gpu-handle-ash = { path = "../raw-gpu-handle-ash" }
 metal = "0.32"
 
 [target.'cfg(any(windows,target_os = "linux"))'.dev-dependencies]
-tokio = { version = "1.48", features = ["rt-multi-thread"] }
+tokio = { version = "1.48", features = ["rt-multi-thread","macros"] }

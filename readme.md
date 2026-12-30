@@ -36,7 +36,9 @@ local native access. It does not export a texture to another process.
 | --- | --- | --- |
 | Use an object while the owner holds a guard | `BorrowNative<T>` | wgpu Vulkan device, queue and image, Metal device and texture |
 | Transfer an initialized buffer | `Export`, `Import`, `vulkan::Transfer` | Linux and Windows ash export/import and wgpu Vulkan import |
-| Describe additional resources | `Texture`, `Plane`, `Semaphore` | Metadata only |
+| Transfer an optimal RGBA8 image | `vulkan::ImageTransfer` | Vulkan ash export/import on Linux and Windows |
+| Exchange synchronization payloads | `vulkan::SemaphoreTransfer` | ash binary and timeline semaphores |
+| Describe additional resources | `Texture`, `Plane` | Metadata only |
 
 A borrowed handle stays local. Never destroy it, retain it beyond the callback,
 or change resource state behind the owner's back. Avoid reentering wgpu while
@@ -82,8 +84,19 @@ For IPC, transfer a real OS handle (for example via SCM_RIGHTS), authenticate
 the peer and version the metadata separately. On Linux, `raw_gpu_handle_ash::ipc` sends the
 RGH1 buffer descriptor and one FD in a Unix datagram. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
-child that exits before the parent imports them. Never import untrusted input. External images, automatic queue synchronization, concurrent sharing
+child that exits before the parent imports them. Never import untrusted input. Direct wgpu external image import, automatic queue synchronization, concurrent sharing
 and Windows IPC remain future work.
+
+## External images
+
+The [image transfer test](crates/raw-gpu-handle-wgpu/tests/image.rs) uses ash
+on a wgpu Vulkan device. The profile covers optimal RGBA8_UNORM 2D textures
+with one level, layer and sample, and transfer source and destination usage.
+Initialize the full image and release queue ownership to EXTERNAL in GENERAL
+layout. Complete the submission before exporting. Import on a matching device
+and acquire from EXTERNAL before reading. The test verifies every pixel after
+destroying the source. The imported object is an ash image. Wrapping it as
+a wgpu texture would also require preserving wgpu's tracked layout.
 
 ## Checks
 

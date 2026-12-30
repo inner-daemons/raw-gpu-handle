@@ -40,7 +40,7 @@ pub mod vulkan {
     #[cfg(windows)]
     pub use super::OpaqueWin32 as Opaque;
     use super::{Buffer, DeviceId, External};
-    /// Dedicated opaque allocation for an exclusive TRANSFER_SRC buffer.
+    /// Dedicated opaque allocation. For buffers use exclusive TRANSFER_SRC.
     /// The whole logical buffer must be initialized and idle before transfer.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct Dedicated {
@@ -49,6 +49,16 @@ pub mod vulkan {
         pub memory_type: u32,
     }
     pub type Transfer = External<Buffer<Dedicated>, Opaque>;
+    /// Single-level, single-layer, single-sample optimal RGBA8_UNORM 2D
+    /// image with exclusive TRANSFER_SRC | TRANSFER_DST usage. Release to
+    /// EXTERNAL in GENERAL before export, acquire from EXTERNAL after import.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Rgba8Image {
+        pub memory: Dedicated,
+        pub width: u32,
+        pub height: u32,
+    }
+    pub type ImageTransfer = External<Rgba8Image, Opaque>;
     /// Opaque binary or timeline semaphore with origin identity.
     pub type SemaphoreTransfer = External<(DeviceId, super::Semaphore), Opaque>;
 }

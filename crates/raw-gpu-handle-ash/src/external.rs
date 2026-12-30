@@ -22,6 +22,8 @@ pub use raw_gpu_handle::vulkan::{Dedicated, Transfer};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("invalid or unsupported 2D image dimensions")]
+    ImageExtent,
     #[error("Vulkan failed: {0}")]
     Vulkan(#[from] vk::Result),
     #[error("driver does not support the requested opaque handle operation")]
@@ -169,27 +171,11 @@ pub struct Upload<'a> {
 impl Export<Buffer<Dedicated>, Opaque> for Upload<'_> {
     type Error = Error;
     fn export(self) -> Result<Transfer, Error> {
-        let dev = self.owner.device;
-        #[cfg(windows)]
-        let handle = unsafe {
-            let ext = ash::khr::external_memory_win32::Device::new(dev.instance, dev.raw);
-            let info = vk::MemoryGetWin32HandleInfoKHR::default()
-                .memory(self.owner.memory)
-                .handle_type(KIND);
-            OwnedHandle::from_raw_handle(ext.get_memory_win32_handle(&info)? as _)
-        };
-        #[cfg(target_os = "linux")]
-        let handle = {
-            let ext = external_memory_fd::Device::new(dev.instance, dev.raw);
-            let info = vk::MemoryGetFdInfoKHR::default()
-                .memory(self.owner.memory)
-                .handle_type(KIND);
-            unsafe { OwnedFd::from_raw_fd(ext.get_memory_fd(&info)?) }
-        };
+        let handle = self.owner.device.export_memory(self.owner.memory)?;
         // The exported handle retains the payload after the source objects drop.
         Ok(External {
             descriptor: self.descriptor,
-            handle: Opaque(handle),
+            handle,
         })
     }
 }
@@ -244,27 +230,12 @@ impl<'a> Import<Buffer<Dedicated>, Opaque> for Device<'a> {
         if !compatible(&d, self.id(), req) {
             return Err(Error::Incompatible);
         }
-        let handle = transfer.handle.0;
-        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(owner.buffer);
-        #[cfg(windows)]
-        let mut import = vk::ImportMemoryWin32HandleInfoKHR::default()
-            .handle_type(KIND)
-            .handle(handle.as_raw_handle() as _);
-        #[cfg(target_os = "linux")]
-        let mut import = vk::ImportMemoryFdInfoKHR::default()
-            .handle_type(KIND)
-            .fd(handle.as_raw_fd());
-        let info = vk::MemoryAllocateInfo::default()
-            .allocation_size(req.size)
-            .memory_type_index(d.memory.memory_type)
-            .push_next(&mut dedicated)
-            .push_next(&mut import);
+        owner.memory = self.import_memory(
+            transfer.handle,
+            d.memory,
+            vk::MemoryDedicatedAllocateInfo::default().buffer(owner.buffer),
+        )?;
         unsafe {
-            owner.memory = self.raw.allocate_memory(&info, None)?;
-            // Vulkan consumes the descriptor only on successful allocation.
-            // NT handles remain application-owned and close on drop.
-            #[cfg(target_os = "linux")]
-            let _ = handle.into_raw_fd();
             self.raw.bind_buffer_memory(owner.buffer, owner.memory, 0)?;
         }
         Ok(owner)
@@ -309,3 +280,61 @@ mod tests {
 
 mod sync;
 pub use sync::{SEMAPHORE_EXTENSION, SEMAPHORE_KIND};
+
+impl Device<'_> {
+    fn export_memory(&self, memory: vk::DeviceMemory) -> Result<Opaque, Error> {
+        let dev = self;
+        #[cfg(windows)]
+        let handle = unsafe {
+            let ext = ash::khr::external_memory_win32::Device::new(dev.instance, dev.raw);
+            let info = vk::MemoryGetWin32HandleInfoKHR::default()
+                .memory(memory)
+                .handle_type(KIND);
+            OwnedHandle::from_raw_handle(ext.get_memory_win32_handle(&info)? as _)
+        };
+        #[cfg(target_os = "linux")]
+        let handle = {
+            let ext = external_memory_fd::Device::new(dev.instance, dev.raw);
+            let info = vk::MemoryGetFdInfoKHR::default()
+                .memory(memory)
+                .handle_type(KIND);
+            unsafe { OwnedFd::from_raw_fd(ext.get_memory_fd(&info)?) }
+        };
+
+        Ok(Opaque(handle))
+    }
+    fn import_memory(
+        &self,
+        opaque: Opaque,
+        d: Dedicated,
+        mut dedicated: vk::MemoryDedicatedAllocateInfo<'_>,
+    ) -> Result<vk::DeviceMemory, Error> {
+        let handle = opaque.0;
+
+        #[cfg(windows)]
+        let mut import = vk::ImportMemoryWin32HandleInfoKHR::default()
+            .handle_type(KIND)
+            .handle(handle.as_raw_handle() as _);
+        #[cfg(target_os = "linux")]
+        let mut import = vk::ImportMemoryFdInfoKHR::default()
+            .handle_type(KIND)
+            .fd(handle.as_raw_fd());
+        let info = vk::MemoryAllocateInfo::default()
+            .allocation_size(d.allocation_size)
+            .memory_type_index(d.memory_type)
+            .push_next(&mut dedicated)
+            .push_next(&mut import);
+        unsafe {
+            let memory = self.raw.allocate_memory(&info, None)?;
+            // Vulkan consumes the descriptor only on successful allocation.
+            // NT handles remain application-owned and close on drop.
+            #[cfg(target_os = "linux")]
+            let _ = handle.into_raw_fd();
+
+            Ok(memory)
+        }
+    }
+}
+
+mod image;
+pub use image::Image;
