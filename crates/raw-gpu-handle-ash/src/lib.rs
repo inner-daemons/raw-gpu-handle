@@ -5,4 +5,4 @@ mod external;
 pub use external::*;
 
 #[cfg(target_os = "linux")]
-pub mod ipc;
+pub use raw_gpu_handle_ipc as ipc;

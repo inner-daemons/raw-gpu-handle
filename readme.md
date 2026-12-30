@@ -89,7 +89,7 @@ For a new profile, define a distinct owned handle type and specify the format,
 layout, allowed uses, lifetime and synchronization rules. A dma-buf and a
 Vulkan opaque FD have different contracts even though both use file descriptors.
 For IPC, transfer a real OS handle (for example via SCM_RIGHTS), authenticate
-the peer and version the metadata separately. On Linux, `raw_gpu_handle_ash::ipc` sends the
+the peer and version the metadata separately. On Linux, `raw_gpu_handle_ipc` (also re-exported as `raw_gpu_handle_ash::ipc`) sends
 one descriptor and one FD per Unix datagram. Use `send` / `receive` for
 buffers (RGH1), `send_image` / `receive_image` for images (RGI1 transfer-only, RGI2 sampleable), and
 `send_semaphore` / `receive_semaphore` for semaphore references (RGS1).
@@ -177,3 +177,12 @@ drivers.
 RGH_REQUIRE_SEMAPHORE=1 cargo test -p raw-gpu-handle-ash --test semaphore binary_payload -- --ignored
 RGH_REQUIRE_SEMAPHORE=1 cargo test -p raw-gpu-handle-ash --test semaphore timeline_payload -- --ignored
 ```
+
+## Integrating a transport
+
+`raw-gpu-handle-ipc` has no graphics API dependencies. Its `Wire` trait encodes
+and decodes the 56-byte metadata for each profile. Applications can use their
+own authenticated channel to transport those bytes and the corresponding OS
+handle together. Do not copy raw file descriptor numbers between processes.
+The decoder checks framing and dimensions. It cannot verify handle provenance,
+device compatibility, or completion of GPU work.
