@@ -3,3 +3,6 @@
 mod fd;
 #[cfg(target_os = "linux")]
 pub use fd::*;
+
+#[cfg(target_os = "linux")]
+pub mod ipc;

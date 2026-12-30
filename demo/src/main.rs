@@ -6,11 +6,11 @@ fn main() {
 #[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    round_trip().await
+    round_trip(std::env::args().nth(1).as_deref()).await
 }
 
 #[cfg(target_os = "linux")]
-async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
+async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     use raw_gpu_handle::{Export, Import};
     use raw_gpu_handle_wgpu as bridge;
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -29,9 +29,43 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         })
         .ok_or("no Vulkan adapter with opaque FD support")?;
     let bridge = bridge::Device(&device);
+    use raw_gpu_handle_ash::ipc;
+    use std::{
+        os::{
+            fd::{AsFd, OwnedFd},
+            unix::net::UnixDatagram,
+        },
+        process::{Command, Stdio},
+    };
+    // The parent receives from a private socket pair. Only our own child
+    // produces metadata, never an externally supplied socket or path.
+    let receiver = if mode == Some("--ipc") {
+        let (rx, tx) = UnixDatagram::pair()?;
+        let status = Command::new(std::env::current_exe()?)
+            .arg("--producer")
+            .stdin(Stdio::from(OwnedFd::from(tx)))
+            .status()?;
+        if !status.success() {
+            return Err("GPU producer failed".into());
+        }
+        rx.set_nonblocking(true)?;
+        Some(rx)
+    } else {
+        None
+    };
     for size in [4, 68, 4096] {
         let bytes: Vec<u8> = (0..size).map(|i| (i * 37 + 11) as u8).collect();
-        let transfer = bridge.with_ash(|ash| ash.upload(&bytes)?.export())??;
+        let transfer = if let Some(rx) = &receiver {
+            ipc::receive(rx)?
+        } else {
+            let t = bridge.with_ash(|ash| ash.upload(&bytes)?.export())??;
+            if mode == Some("--producer") {
+                let socket = UnixDatagram::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+                ipc::send(&socket, t)?;
+                continue;
+            }
+            t
+        };
         // The producer has dropped. Only the FD retains the initialized payload.
         let src = unsafe { bridge.import(transfer)? };
         let dst = device.create_buffer(&wgpu::BufferDescriptor {
@@ -62,7 +96,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
 #[tokio::test]
 #[ignore = "requires a Vulkan device supporting opaque FD export and import"]
 async fn external_buffer_round_trip() {
-    round_trip().await.unwrap();
+    round_trip(None).await.unwrap();
 }
 
 #[cfg(target_vendor = "apple")]
