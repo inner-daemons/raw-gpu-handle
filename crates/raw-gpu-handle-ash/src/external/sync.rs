@@ -25,6 +25,11 @@ impl Device<'_> {
         semaphore: vk::Semaphore,
         kind: Semaphore,
     ) -> Result<SemaphoreTransfer, Error> {
+        if !unsafe { self.semaphore_capabilities(kind) }
+            .contains(vk::ExternalSemaphoreFeatureFlags::EXPORTABLE)
+        {
+            return Err(Error::Unsupported);
+        }
         #[cfg(target_os = "linux")]
         let handle = unsafe {
             let ext = ash::khr::external_semaphore_fd::Device::new(self.instance, self.raw);
@@ -63,6 +68,11 @@ impl Device<'_> {
         if id != self.id() {
             return Err(Error::Incompatible);
         }
+        if !unsafe { self.semaphore_capabilities(kind) }
+            .contains(vk::ExternalSemaphoreFeatureFlags::IMPORTABLE)
+        {
+            return Err(Error::Unsupported);
+        }
         let handle = transfer.handle.0;
         #[cfg(target_os = "linux")]
         unsafe {
@@ -84,5 +94,35 @@ impl Device<'_> {
             ext.import_semaphore_win32_handle(&info)?;
         }
         Ok(kind)
+    }
+}
+
+impl Device<'_> {
+    /// Query the external handle capabilities independently for each type.
+    /// This does not enable any extensions or device features.
+    ///
+    /// # Safety
+    /// Timeline queries require Vulkan 1.2 or KHR_timeline_semaphore support.
+    pub unsafe fn semaphore_capabilities(
+        &self,
+        kind: Semaphore,
+    ) -> vk::ExternalSemaphoreFeatureFlags {
+        let mut ty =
+            vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
+        let mut query =
+            vk::PhysicalDeviceExternalSemaphoreInfo::default().handle_type(SEMAPHORE_KIND);
+        if matches!(kind, Semaphore::Timeline(_)) {
+            query = query.push_next(&mut ty)
+        }
+        let mut properties = vk::ExternalSemaphoreProperties::default();
+        unsafe {
+            self.instance
+                .get_physical_device_external_semaphore_properties(
+                    self.physical,
+                    &query,
+                    &mut properties,
+                )
+        };
+        properties.external_semaphore_features
     }
 }
