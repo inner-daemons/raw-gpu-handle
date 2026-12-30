@@ -1,0 +1,27 @@
+[package]
+name = "raw-gpu-handle-d3d12"
+description = "Direct3D 12 (windows crate) export and import integration for raw-gpu-handle"
+readme = "../../readme.md"
+
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+raw-gpu-handle.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+windows-core.workspace = true
