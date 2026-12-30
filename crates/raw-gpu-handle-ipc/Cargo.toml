@@ -1,0 +1,14 @@
+[package]
+name = "raw-gpu-handle-ipc"
+description = "Typed GPU handle transport for trusted peers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+raw-gpu-handle.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net"] }

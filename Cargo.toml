@@ -2,12 +2,14 @@
 resolver = "2"
 members = [
   "crates/raw-gpu-handle",
+  "crates/raw-gpu-handle-ipc",
   "crates/raw-gpu-handle-ash",
   "crates/raw-gpu-handle-wgpu",
   "demo",
 ]
 default-members = [
   "crates/raw-gpu-handle",
+  "crates/raw-gpu-handle-ipc",
   "crates/raw-gpu-handle-ash",
   "crates/raw-gpu-handle-wgpu",
   "demo"

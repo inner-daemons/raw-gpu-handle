@@ -771,8 +771,16 @@ version = "0.0.1"
 dependencies = [
  "ash",
  "raw-gpu-handle",
- "rustix",
+ "raw-gpu-handle-ipc",
  "thiserror",
+]
+
+[[package]]
+name = "raw-gpu-handle-ipc"
+version = "0.0.1"
+dependencies = [
+ "raw-gpu-handle",
+ "rustix",
 ]
 
 [[package]]
