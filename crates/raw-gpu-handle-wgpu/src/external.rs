@@ -180,6 +180,12 @@ mod tests {
             texture_binding_view_dimension: None,
             view_formats: &[],
         });
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 64,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         // Only inspect identity while the guards are held.
         unsafe {
             wrapper
@@ -188,6 +194,15 @@ mod tests {
             wrapper
                 .with_native(|d: &ash::Device| assert_ne!(d.handle(), vk::Device::null()))
                 .unwrap();
+            crate::Buffer(&buffer)
+                .with_native(|b: &vk::Buffer| assert_ne!(*b, vk::Buffer::null()))
+                .unwrap();
+            buffer.destroy();
+            assert!(
+                crate::Buffer(&buffer)
+                    .with_native(|_: &vk::Buffer| ())
+                    .is_none()
+            );
             crate::Texture(&texture)
                 .with_native(|t: &vk::Image| assert_ne!(*t, vk::Image::null()))
                 .unwrap();
