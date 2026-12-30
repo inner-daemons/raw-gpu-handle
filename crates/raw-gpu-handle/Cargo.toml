@@ -1,6 +1,6 @@
 [package]
 name = "raw-gpu-handle"
-description = "GPU API object interoperability crate"
+description = "Cross-API GPU resource interoperability types (Vulkan, wgpu, Direct3D 12, CUDA, Metal, DMA-BUF)"
 readme = "../../readme.md"
 
 version.workspace = true
@@ -9,5 +9,10 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+std = []
 
 [dependencies]

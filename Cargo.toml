@@ -1,29 +1,41 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
-  "crates/raw-gpu-handle",
-  "crates/raw-gpu-handle-ash",
-  "crates/raw-gpu-handle-wgpu",
-  "demo",
+    "crates/raw-gpu-handle",
+    "crates/raw-gpu-handle-ash",
+    "crates/raw-gpu-handle-wgpu",
+    "crates/raw-gpu-handle-d3d12",
+    "examples/basic-interop",
+    "examples/ash-video-to-wgpu",
 ]
 default-members = [
-  "crates/raw-gpu-handle",
-  "crates/raw-gpu-handle-ash",
-  "crates/raw-gpu-handle-wgpu",
-  "demo"
+    "crates/raw-gpu-handle",
+    "crates/raw-gpu-handle-ash",
+    "crates/raw-gpu-handle-wgpu",
+    "crates/raw-gpu-handle-d3d12",
+    "examples/basic-interop",
+    "examples/ash-video-to-wgpu",
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 repository = "https://github.com/inner-daemons/raw-gpu-handle"
 license = "MIT OR Apache-2.0"
-keywords = ["graphics", "gpu"]
+keywords = ["graphics", "gpu", "vulkan", "wgpu", "interop"]
+categories = ["graphics", "rendering::graphics-api", "hardware-support"]
 
 [workspace.dependencies]
-raw-gpu-handle = { path = "crates/raw-gpu-handle" }
-raw-gpu-handle-wgpu = { path = "crates/raw-gpu-handle-wgpu" }
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", features = [
-  "vulkan-portability",
-] }
+raw-gpu-handle = { path = "crates/raw-gpu-handle", version = "0.1.0" }
+raw-gpu-handle-ash = { path = "crates/raw-gpu-handle-ash", version = "0.1.0" }
+raw-gpu-handle-wgpu = { path = "crates/raw-gpu-handle-wgpu", version = "0.1.0" }
+raw-gpu-handle-d3d12 = { path = "crates/raw-gpu-handle-d3d12", version = "0.1.0" }
+
+ash = "0.38"
+wgpu = "31.0"
+libc = "0.2"
+thiserror = "2.0"
+pollster = "0.4"
+windows = "0.62"
+windows-core = "0.62"
