@@ -12,6 +12,24 @@ pub struct Image<'a> {
 }
 
 impl Image<'_> {
+    pub fn descriptor(&self) -> Rgba8Image {
+        self.desc
+    }
+    pub fn device_handle(&self) -> vk::Device {
+        self.device.raw.handle()
+    }
+    pub fn is_imported(&self) -> bool {
+        !self.exportable
+    }
+
+    /// Transfer destruction responsibility for the image and dedicated
+    /// allocation. Destroy the image first, only after all uses complete.
+    pub fn into_raw(self) -> (vk::Image, vk::DeviceMemory) {
+        let pair = (self.raw, self.memory);
+        std::mem::forget(self);
+        pair
+    }
+
     pub fn raw(&self) -> vk::Image {
         self.raw
     }
@@ -32,17 +50,26 @@ impl<'a> Device<'a> {
     /// Create an uninitialized image in UNDEFINED layout. Initialize every
     /// texel and release ownership before handing it to another API.
     pub fn create_image(&self, width: u32, height: u32) -> Result<Image<'a>, Error> {
-        self.image(width, height, None)
+        self.image(width, height, false, None)
+    }
+
+    /// Like create_image, with SAMPLED usage for direct shader access.
+    pub fn create_sampled_image(&self, width: u32, height: u32) -> Result<Image<'a>, Error> {
+        self.image(width, height, true, None)
     }
 
     fn image(
         &self,
         width: u32,
         height: u32,
+        sampled: bool,
         transfer: Option<ImageTransfer>,
     ) -> Result<Image<'a>, Error> {
         let format = vk::Format::R8G8B8A8_UNORM;
-        let usage = vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
+        let mut usage = vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
+        if sampled {
+            usage |= vk::ImageUsageFlags::SAMPLED;
+        }
         let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(KIND);
         let query = vk::PhysicalDeviceImageFormatInfo2::default()
             .ty(vk::ImageType::TYPE_2D)
@@ -105,6 +132,7 @@ impl<'a> Device<'a> {
             raw,
             memory: vk::DeviceMemory::null(),
             desc: Rgba8Image {
+                sampled,
                 width,
                 height,
                 memory,
@@ -160,6 +188,11 @@ impl<'a> Import<Rgba8Image, Opaque> for Device<'a> {
     /// The image must match the profile exactly and be fully initialized,
     /// released to EXTERNAL in GENERAL, idle and exclusively transferred.
     unsafe fn import(&self, t: ImageTransfer) -> Result<Image<'a>, Error> {
-        self.image(t.descriptor.width, t.descriptor.height, Some(t))
+        self.image(
+            t.descriptor.width,
+            t.descriptor.height,
+            t.descriptor.sampled,
+            Some(t),
+        )
     }
 }

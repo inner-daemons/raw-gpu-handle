@@ -52,6 +52,7 @@ fn open_with_extensions(
         }
         hal.open_with_callback(
             desc.required_features,
+            &desc.required_limits,
             &desc.memory_hints,
             Some(Box::new(move |args| {
                 for extension in extensions.iter().copied() {
@@ -132,9 +133,9 @@ mod tests {
     #[test]
     #[ignore = "requires Vulkan 1.1 with external memory"]
     fn native_handles_and_upload_errors() {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapters = tokio::runtime::Runtime::new()
             .unwrap()
@@ -176,6 +177,7 @@ mod tests {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         });
         // Only inspect identity while the guards are held.

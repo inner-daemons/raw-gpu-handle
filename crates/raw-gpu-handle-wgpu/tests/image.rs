@@ -40,16 +40,29 @@ unsafe fn submit(hal: &wgpu::hal::vulkan::Device, record: impl FnOnce(vk::Comman
 #[tokio::test]
 #[ignore = "requires Vulkan external RGBA8 images"]
 async fn import_external_pixels() {
-    check_pixels(false).await
+    check_pixels(Path::Ash).await
 }
 
 #[tokio::test]
 #[ignore = "requires Vulkan external RGBA8 images"]
 async fn copy_into_wgpu_texture() {
-    check_pixels(true).await
+    check_pixels(Path::Copy).await
 }
 
-async fn check_pixels(wgpu_copy: bool) {
+#[tokio::test]
+#[ignore = "requires external sampled RGBA8 images"]
+async fn zero_copy_wgpu_texture() {
+    check_pixels(Path::Direct).await
+}
+
+#[derive(PartialEq)]
+enum Path {
+    Ash,
+    Copy,
+    Direct,
+}
+
+async fn check_pixels(path: Path) {
     let (device, queue) = open_device().await;
     // The guard pins all Vulkan objects. No wgpu calls or concurrent queue
     // submissions occur while ash records and submits these commands.
@@ -71,7 +84,12 @@ async fn check_pixels(wgpu_copy: bool) {
             .subresource_range(range)
             .old_layout(general)
             .new_layout(general);
-        let src = owner.create_image(17, 9).unwrap();
+        let src = if path == Path::Direct {
+            owner.create_sampled_image(17, 9)
+        } else {
+            owner.create_image(17, 9)
+        }
+        .unwrap();
         submit(&hal, |cmd| {
             d.cmd_pipeline_barrier(
                 cmd,
@@ -111,8 +129,7 @@ async fn check_pixels(wgpu_copy: bool) {
             );
         });
         let transfer = src.export().unwrap();
-        if wgpu_copy {
-            drop(hal);
+        if path != Path::Ash {
             #[cfg(target_os = "linux")]
             if std::env::var_os("RGH_IMAGE_CHILD").is_some() {
                 use std::os::{fd::AsFd, unix::net::UnixDatagram};
@@ -120,7 +137,21 @@ async fn check_pixels(wgpu_copy: bool) {
                 raw_gpu_handle_ash::ipc::send_image(&tx, transfer).unwrap();
                 return;
             }
-            verify_texture(&device, &queue, transfer);
+            let texture = if path == Path::Direct {
+                let image = owner.import(transfer).unwrap();
+                let original = image.raw();
+                let texture = bridge::Device(&device).acquire_image(image).unwrap();
+                let guard = texture.as_hal::<wgpu::hal::vulkan::Api>().unwrap();
+                assert_eq!(original, guard.raw_handle());
+                drop(guard);
+                texture
+            } else {
+                bridge::Device(&device)
+                    .copy_external_image(&queue, transfer)
+                    .unwrap()
+            };
+            drop(hal);
+            verify_texture(&device, &queue, texture);
             return;
         }
         let dst = owner.import(transfer).unwrap();
@@ -204,24 +235,17 @@ async fn check_pixels(wgpu_copy: bool) {
 }
 
 async fn open_device() -> (wgpu::Device, wgpu::Queue) {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
-        ..Default::default()
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
     adapters.iter().find_map(|a| bridge::open(a).ok()).unwrap()
 }
 
 // The caller supplies a fully released image from this test's trusted producer.
-unsafe fn verify_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    transfer: raw_gpu_handle::vulkan::ImageTransfer,
-) {
-    unsafe {
-        let texture = bridge::Device(device)
-            .copy_external_image(queue, transfer)
-            .unwrap();
+fn verify_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: wgpu::Texture) {
+    {
         assert!(
             texture
                 .usage()
@@ -249,7 +273,7 @@ unsafe fn verify_texture(
         queue.submit([encoder.finish()]);
         buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        for row in buffer.get_mapped_range(..).chunks_exact(256) {
+        for row in buffer.get_mapped_range(..).unwrap().chunks_exact(256) {
             assert_eq!(&row[..68], [255, 0, 255, 255].repeat(17));
         }
     }
@@ -265,7 +289,7 @@ async fn child_image_to_wgpu() {
     };
     let (rx, tx) = UnixDatagram::pair().unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "copy_into_wgpu_texture"])
+        .args(["--ignored", "--exact", "zero_copy_wgpu_texture"])
         .env("RGH_IMAGE_CHILD", "1")
         .stdin(Stdio::from(OwnedFd::from(tx)))
         .status()
@@ -275,5 +299,6 @@ async fn child_image_to_wgpu() {
     let transfer = raw_gpu_handle_ash::ipc::receive_image(&rx).unwrap();
     let (device, queue) = open_device().await;
     // Private socket pair inherited only by the known producer above.
-    unsafe { verify_texture(&device, &queue, transfer) }
+    let texture = unsafe { bridge::Device(&device).import(transfer).unwrap() };
+    verify_texture(&device, &queue, texture);
 }

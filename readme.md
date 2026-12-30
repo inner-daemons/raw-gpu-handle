@@ -7,7 +7,7 @@ sides independently. The API is experimental.
 
 ## Try it
 
-Use Rust 1.88 or later. The workspace pins the wgpu revision because the
+Use Rust 1.88 or later. The workspace pins wgpu 31.0.1 because the
 adapters use its native HAL interfaces.
 
 ```sh
@@ -44,7 +44,7 @@ transfer within one process.
 | --- | --- | --- |
 | Use an object while the owner holds a guard | `BorrowNative<T>` | wgpu Vulkan device, queue and image, Metal device and texture |
 | Transfer an initialized buffer | `Export`, `Import`, `vulkan::Transfer` | Linux and Windows ash export/import and wgpu Vulkan import |
-| Transfer an optimal RGBA8 image | `vulkan::ImageTransfer` | Vulkan ash export/import on Linux and Windows |
+| Transfer an optimal RGBA8 image | `vulkan::ImageTransfer` | ash export/import and wgpu zero-copy import on Linux and Windows |
 | Exchange synchronization payloads | `vulkan::SemaphoreTransfer` | ash binary and timeline semaphores |
 | Describe additional resources | `Texture`, `Plane` | Metadata only |
 
@@ -91,12 +91,12 @@ Vulkan opaque FD have different contracts even though both use file descriptors.
 For IPC, transfer a real OS handle (for example via SCM_RIGHTS), authenticate
 the peer and version the metadata separately. On Linux, `raw_gpu_handle_ash::ipc` sends the
 one descriptor and one FD per Unix datagram. Use `send` / `receive` for
-buffers (RGH1), `send_image` / `receive_image` for images (RGI1), and
+buffers (RGH1), `send_image` / `receive_image` for images (RGI1 transfer-only, RGI2 sampleable), and
 `send_semaphore` / `receive_semaphore` for semaphore references (RGS1).
 Each receiver rejects mismatched types. Sending consumes the handle even if
 the socket operation fails. The transport does not submit waits or signals. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
-child that exits before the parent imports them. Never import untrusted input. Zero-copy wgpu Vulkan image import, automatic queue synchronization, concurrent sharing
+child that exits before the parent imports them. Never import untrusted input. Automatic queue synchronization, concurrent sharing
 and Windows IPC remain future work.
 
 ## External images
@@ -107,15 +107,22 @@ with one level, layer and sample, and transfer source and destination usage.
 Initialize the full image and release queue ownership to EXTERNAL in GENERAL
 layout. Complete the submission before exporting. Import on a matching device
 and acquire from EXTERNAL before reading. The test verifies every pixel after
-destroying the source. The imported object is an ash image.
+destroying the source.
 
-To sample the pixels in wgpu, call
-`unsafe { raw_gpu_handle_wgpu::Device(&device).copy_external_image(&queue, transfer)? }`.
-This consumes the transfer and returns an independent RGBA8 texture with
-TEXTURE_BINDING, COPY_SRC and COPY_DST usage. It copies on the GPU and blocks
-until the queue is idle. Use the same device and queue and exclude concurrent
-queue access throughout the call. A fresh wgpu destination avoids losing pixels
-to an initial layout transition on the external image.
+For zero-copy access use `Device::create_sampled_image` on the ash producer
+and `unsafe { raw_gpu_handle_wgpu::Device(&device).import(transfer)? }` with
+the core `Import` trait in scope. This acquires the image from EXTERNAL,
+transitions to TRANSFER_SRC_OPTIMAL and supplies wgpu's initial state and
+content validity. wgpu then owns the same VkImage and its dedicated memory.
+If you have already imported it into ash on that device, use `acquire_image`.
+These operations wait for the queue to become idle. Exclude all other queue
+access while importing. No CPU readback or pixel copy is involved.
+
+`create_image` retains the original transfer-only usage. Importing it directly
+provides COPY_SRC and COPY_DST. If you also need TEXTURE_BINDING, use
+`unsafe { raw_gpu_handle_wgpu::Device(&device).copy_external_image(&queue, transfer)? }`
+to obtain a separate sampleable texture through a GPU copy. Both paths consume
+the transfer. Use the queue belonging to the importing device.
 
 ## Checks
 

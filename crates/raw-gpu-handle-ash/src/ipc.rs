@@ -1,7 +1,7 @@
 //! Single-datagram Linux GPU transfers between trusted peers.
 //! The wire format is RGH1, device and driver UUIDs, then little-endian
 //! allocation size (u64), memory type (u32) and buffer length (u64).
-//! RGI1 replaces length with width and height (u32 each). RGS1 uses
+//! RGI1 replaces length with width and height (u32 each). RGI2 adds SAMPLED usage. RGS1 uses
 //! the UUIDs followed by a kind byte (0 binary, 1 timeline), 11 reserved zero bytes
 //! and a little-endian u64 wait value. Binary wait values must be zero.
 use crate::{Dedicated, Transfer};
@@ -105,7 +105,7 @@ fn receive_frame(
         || msg
             .flags
             .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
-        || &bytes[..4] != tag
+        || (&bytes[..4] != tag && !(tag == b"RGI1" && &bytes[..4] == b"RGI2"))
     {
         return Err(invalid());
     }
@@ -143,7 +143,7 @@ pub fn send_image(socket: &UnixDatagram, transfer: ImageTransfer) -> io::Result<
     if d.width == 0 || d.height == 0 {
         return Err(invalid());
     }
-    let mut bytes = memory_header(b"RGI1", d.memory)?;
+    let mut bytes = memory_header(if d.sampled { b"RGI2" } else { b"RGI1" }, d.memory)?;
     bytes[48..52].copy_from_slice(&d.width.to_le_bytes());
     bytes[52..].copy_from_slice(&d.height.to_le_bytes());
     send_frame(socket, bytes, transfer.handle)
@@ -160,6 +160,7 @@ pub fn receive_image(socket: &UnixDatagram) -> io::Result<ImageTransfer> {
     }
     Ok(External {
         descriptor: Rgba8Image {
+            sampled: &bytes[..4] == b"RGI2",
             memory,
             width,
             height,
