@@ -1,0 +1,277 @@
+use ash::{khr::external_memory_fd, vk};
+use raw_gpu_handle::{Buffer, DeviceId, Export, External, Import, OpaqueFd, Region};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+
+const FD: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD;
+const USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::TRANSFER_SRC;
+
+pub use raw_gpu_handle::vulkan::{Dedicated, Transfer};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Vulkan failed: {0}")]
+    Vulkan(#[from] vk::Result),
+    #[error("driver does not support the requested opaque FD operation")]
+    Unsupported,
+    #[error("no compatible host-visible coherent memory type")]
+    MemoryType,
+    #[error("incompatible device, driver or allocation metadata")]
+    Incompatible,
+    #[error("expected a nonempty whole number of 4-byte words")]
+    Size,
+}
+
+/// A borrowed, extension-enabled Vulkan device.
+#[derive(Clone, Copy)]
+pub struct Device<'a> {
+    instance: &'a ash::Instance,
+    physical: vk::PhysicalDevice,
+    raw: &'a ash::Device,
+}
+
+impl<'a> Device<'a> {
+    /// # Safety
+    /// All objects must belong together, support Vulkan 1.1 or later and
+    /// remain live for 'a. Enable VK_KHR_external_memory_fd on the device.
+    pub unsafe fn new(
+        instance: &'a ash::Instance,
+        physical: vk::PhysicalDevice,
+        raw: &'a ash::Device,
+    ) -> Self {
+        Self {
+            instance,
+            physical,
+            raw,
+        }
+    }
+
+    fn id(&self) -> DeviceId {
+        let mut id = vk::PhysicalDeviceIDProperties::default();
+        unsafe {
+            self.instance.get_physical_device_properties2(
+                self.physical,
+                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut id),
+            )
+        };
+        DeviceId {
+            device_uuid: id.device_uuid,
+            driver_uuid: id.driver_uuid,
+        }
+    }
+
+    fn create(
+        &self,
+        size: u64,
+        feature: vk::ExternalMemoryFeatureFlags,
+    ) -> Result<(Allocation<'a>, vk::MemoryRequirements), Error> {
+        if size == 0 || !size.is_multiple_of(4) {
+            return Err(Error::Size);
+        }
+        let mut props = vk::ExternalBufferProperties::default();
+        let query = vk::PhysicalDeviceExternalBufferInfo::default()
+            .usage(USAGE)
+            .handle_type(FD);
+        unsafe {
+            self.instance
+                .get_physical_device_external_buffer_properties(self.physical, &query, &mut props)
+        };
+        if !props
+            .external_memory_properties
+            .external_memory_features
+            .contains(feature)
+        {
+            return Err(Error::Unsupported);
+        }
+        let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(FD);
+        let info = vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(USAGE)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .push_next(&mut external);
+        let buffer = unsafe { self.raw.create_buffer(&info, None)? };
+        let req = unsafe { self.raw.get_buffer_memory_requirements(buffer) };
+        Ok((
+            Allocation {
+                device: *self,
+                buffer,
+                memory: vk::DeviceMemory::null(),
+            },
+            req,
+        ))
+    }
+
+    /// Initialize a fresh allocation via coherent host memory. No queue work
+    /// is submitted, so the first GPU use can be on the importing device.
+    pub fn upload(&self, bytes: &[u8]) -> Result<Upload<'a>, Error> {
+        let size = bytes.len() as u64;
+        let (mut owner, req) = self.create(size, vk::ExternalMemoryFeatureFlags::EXPORTABLE)?;
+        let props = unsafe {
+            self.instance
+                .get_physical_device_memory_properties(self.physical)
+        };
+        let flags = vk::MemoryPropertyFlags::HOST_COHERENT | vk::MemoryPropertyFlags::HOST_VISIBLE;
+        let index = props
+            .memory_types_as_slice()
+            .iter()
+            .enumerate()
+            .position(|(i, t)| {
+                req.memory_type_bits & (1 << i) != 0 && t.property_flags.contains(flags)
+            })
+            .ok_or(Error::MemoryType)? as u32;
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(owner.buffer);
+        let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(FD);
+        let info = vk::MemoryAllocateInfo::default()
+            .allocation_size(req.size)
+            .memory_type_index(index)
+            .push_next(&mut dedicated)
+            .push_next(&mut export);
+        unsafe {
+            owner.memory = self.raw.allocate_memory(&info, None)?;
+            self.raw.bind_buffer_memory(owner.buffer, owner.memory, 0)?;
+            let ptr = self
+                .raw
+                .map_memory(owner.memory, 0, size, vk::MemoryMapFlags::empty())?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast(), bytes.len());
+            self.raw.unmap_memory(owner.memory);
+        }
+        let memory = Dedicated {
+            id: self.id(),
+            allocation_size: req.size,
+            memory_type: index,
+        };
+        let region = Region::new(0, size, req.size, req.alignment).ok_or(Error::Incompatible)?;
+        Ok(Upload {
+            owner,
+            descriptor: Buffer { memory, region },
+        })
+    }
+}
+
+/// A fully initialized producer allocation with no outstanding device work.
+pub struct Upload<'a> {
+    owner: Allocation<'a>,
+    descriptor: Buffer<Dedicated>,
+}
+
+impl Export<Buffer<Dedicated>, OpaqueFd> for Upload<'_> {
+    type Error = Error;
+    fn export(self) -> Result<Transfer, Error> {
+        let dev = self.owner.device;
+        let ext = external_memory_fd::Device::new(dev.instance, dev.raw);
+        let info = vk::MemoryGetFdInfoKHR::default()
+            .memory(self.owner.memory)
+            .handle_type(FD);
+        let fd = unsafe { OwnedFd::from_raw_fd(ext.get_memory_fd(&info)?) };
+        // The exported FD retains the payload after the source objects drop.
+        Ok(External {
+            descriptor: self.descriptor,
+            handle: OpaqueFd(fd),
+        })
+    }
+}
+
+/// Owns the Vulkan objects until explicitly transferred to another owner.
+pub struct Allocation<'a> {
+    device: Device<'a>,
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+}
+impl Allocation<'_> {
+    pub fn buffer(&self) -> vk::Buffer {
+        self.buffer
+    }
+    /// Caller takes responsibility for destroying the buffer then freeing
+    /// memory on this device after all pending work completes.
+    pub fn into_raw(self) -> (vk::Buffer, vk::DeviceMemory) {
+        let parts = (self.buffer, self.memory);
+        std::mem::forget(self);
+        parts
+    }
+}
+impl Drop for Allocation<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.raw.destroy_buffer(self.buffer, None);
+            if self.memory != vk::DeviceMemory::null() {
+                self.device.raw.free_memory(self.memory, None)
+            }
+        }
+    }
+}
+
+fn compatible(d: &Buffer<Dedicated>, id: DeviceId, req: vk::MemoryRequirements) -> bool {
+    d.memory.id == id
+        && d.region.offset() == 0
+        && d.region.length() <= req.size
+        && d.memory.allocation_size == req.size
+        && d.memory.memory_type < 32
+        && req.memory_type_bits & (1 << d.memory.memory_type) != 0
+}
+
+impl<'a> Import<Buffer<Dedicated>, OpaqueFd> for Device<'a> {
+    type Resource = Allocation<'a>;
+    type Error = Error;
+    unsafe fn import(&self, transfer: Transfer) -> Result<Allocation<'a>, Error> {
+        let d = transfer.descriptor;
+        let (mut owner, req) = self.create(
+            d.region.length(),
+            vk::ExternalMemoryFeatureFlags::IMPORTABLE,
+        )?;
+        if !compatible(&d, self.id(), req) {
+            return Err(Error::Incompatible);
+        }
+        let fd = transfer.handle.0;
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(owner.buffer);
+        let mut import = vk::ImportMemoryFdInfoKHR::default()
+            .handle_type(FD)
+            .fd(fd.as_raw_fd());
+        let info = vk::MemoryAllocateInfo::default()
+            .allocation_size(req.size)
+            .memory_type_index(d.memory.memory_type)
+            .push_next(&mut dedicated)
+            .push_next(&mut import);
+        unsafe {
+            owner.memory = self.raw.allocate_memory(&info, None)?;
+            // Vulkan consumes the descriptor only on successful allocation.
+            let _ = fd.into_raw_fd();
+            self.raw.bind_buffer_memory(owner.buffer, owner.memory, 0)?;
+        }
+        Ok(owner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checks_device_size_and_memory_mask() {
+        let id = DeviceId {
+            device_uuid: [1; 16],
+            driver_uuid: [2; 16],
+        };
+        let mut d = Buffer {
+            memory: Dedicated {
+                id,
+                allocation_size: 64,
+                memory_type: 1,
+            },
+            region: Region::new(0, 8, 64, 4).unwrap(),
+        };
+        let req = vk::MemoryRequirements {
+            size: 64,
+            alignment: 4,
+            memory_type_bits: 2,
+        };
+        assert!(compatible(&d, id, req));
+        for index in [0, 32, u32::MAX] {
+            d.memory.memory_type = index;
+            assert!(!compatible(&d, id, req))
+        }
+        d.memory.memory_type = 1;
+        d.memory.id.driver_uuid = [3; 16];
+        assert!(!compatible(&d, id, req));
+        d.memory.id = id;
+        d.memory.allocation_size = 8;
+        assert!(!compatible(&d, id, req));
+    }
+}

@@ -1,0 +1,158 @@
+use raw_gpu_handle::{Buffer, Import, OpaqueFd};
+use raw_gpu_handle_ash::{Dedicated, Transfer};
+use wgpu::hal::vulkan::Api;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("requires Vulkan 1.1 and VK_KHR_external_memory_fd")]
+    Unsupported,
+    #[error("opening HAL device failed: {0:?}")]
+    Open(wgpu::hal::DeviceError),
+    #[error(transparent)]
+    Request(#[from] wgpu::RequestDeviceError),
+    #[error(transparent)]
+    Vulkan(#[from] raw_gpu_handle_ash::Error),
+    #[error("buffer exceeds wgpu device limits")]
+    TooLarge,
+}
+
+/// Open a default wgpu device with opaque FD support. Synchronization
+/// extensions are independent and deliberately not requested.
+pub fn open(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), Error> {
+    let desc = wgpu::DeviceDescriptor::default();
+    let extension = ash::khr::external_memory_fd::NAME;
+    let device = unsafe {
+        let hal = adapter.as_hal::<Api>().ok_or(Error::Unsupported)?;
+        let caps = hal.physical_device_capabilities();
+        if caps.properties().api_version < ash::vk::API_VERSION_1_1
+            || !caps.supports_extension(extension)
+        {
+            return Err(Error::Unsupported);
+        }
+        hal.open_with_callback(
+            desc.required_features,
+            &desc.memory_hints,
+            Some(Box::new(move |args| {
+                if !args.extensions.contains(&extension) {
+                    args.extensions.push(extension)
+                }
+            })),
+        )
+        .map_err(Error::Open)?
+    };
+    // Same adapter and unmodified default features as the HAL request.
+    Ok(unsafe { adapter.create_device_from_hal::<Api>(device, &desc)? })
+}
+
+use super::Device;
+impl Device<'_> {
+    /// Access the same Vulkan device for ash operations. Do not call back
+    /// into wgpu from the closure while the HAL guard is held.
+    pub fn with_ash<R>(
+        &self,
+        f: impl FnOnce(raw_gpu_handle_ash::Device<'_>) -> R,
+    ) -> Result<R, Error> {
+        let hal = unsafe { self.0.as_hal::<Api>() }.ok_or(Error::Unsupported)?;
+        if !hal
+            .enabled_device_extensions()
+            .contains(&ash::khr::external_memory_fd::NAME)
+        {
+            return Err(Error::Unsupported);
+        }
+        let device = unsafe {
+            raw_gpu_handle_ash::Device::new(
+                hal.shared_instance().raw_instance(),
+                hal.raw_physical_device(),
+                hal.raw_device(),
+            )
+        };
+        Ok(f(device))
+    }
+}
+
+impl Import<Buffer<Dedicated>, OpaqueFd> for Device<'_> {
+    type Resource = wgpu::Buffer;
+    type Error = Error;
+    /// # Safety
+    /// Supply an authentic, fully initialized ash transfer with no pending GPU
+    /// work. Give wgpu exclusive access until the HAL object is destroyed.
+    unsafe fn import(&self, transfer: Transfer) -> Result<wgpu::Buffer, Error> {
+        let size = transfer.descriptor.region.length();
+        let allocation_size = transfer.descriptor.memory.allocation_size;
+        if size > self.0.limits().max_buffer_size {
+            return Err(Error::TooLarge);
+        }
+        let (buffer, memory) =
+            self.with_ash(|device| unsafe { device.import(transfer).map(|a| a.into_raw()) })??;
+        let desc = wgpu::BufferDescriptor {
+            label: Some("opaque FD import"),
+            size,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        };
+        // The ash profile binds dedicated memory at zero. wgpu takes over
+        // destruction of both Vulkan objects and cannot map this buffer.
+        unsafe {
+            let managed =
+                wgpu::hal::vulkan::Buffer::from_raw_managed(buffer, memory, 0, allocation_size);
+            Ok(self.0.create_buffer_from_hal::<Api>(managed, &desc))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ash::vk;
+    use raw_gpu_handle::BorrowNative;
+
+    #[test]
+    #[ignore = "requires Vulkan 1.1 with external memory FD"]
+    fn native_handles_and_upload_errors() {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..Default::default()
+        });
+        let adapters = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        let (device, _queue) = adapters.iter().find_map(|a| open(a).ok()).unwrap();
+        let wrapper = Device(&device);
+        wrapper
+            .with_ash(|d| {
+                for bytes in [&[][..], &[1, 2, 3][..]] {
+                    assert!(matches!(
+                        d.upload(bytes),
+                        Err(raw_gpu_handle_ash::Error::Size)
+                    ));
+                }
+            })
+            .unwrap();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        // Only inspect identity while the guards are held.
+        unsafe {
+            wrapper
+                .with_native(|q: &vk::Queue| assert_ne!(*q, vk::Queue::null()))
+                .unwrap();
+            wrapper
+                .with_native(|d: &ash::Device| assert_ne!(d.handle(), vk::Device::null()))
+                .unwrap();
+            crate::Texture(&texture)
+                .with_native(|t: &vk::Image| assert_ne!(*t, vk::Image::null()))
+                .unwrap();
+        }
+    }
+}

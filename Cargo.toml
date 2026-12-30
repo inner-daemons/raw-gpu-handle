@@ -16,7 +16,7 @@ default-members = [
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 repository = "https://github.com/inner-daemons/raw-gpu-handle"
 license = "MIT OR Apache-2.0"
 keywords = ["graphics", "gpu"]
@@ -24,6 +24,6 @@ keywords = ["graphics", "gpu"]
 [workspace.dependencies]
 raw-gpu-handle = { path = "crates/raw-gpu-handle" }
 raw-gpu-handle-wgpu = { path = "crates/raw-gpu-handle-wgpu" }
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", features = [
+wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "f366e9615f5b1adfec85e9745d74c41fca72cc9d", features = [
   "vulkan-portability",
 ] }
