@@ -75,8 +75,10 @@ For a new profile, define a distinct owned handle type and specify the format,
 layout, allowed uses, lifetime and synchronization rules. A dma-buf and a
 Vulkan opaque FD have different contracts even though both use file descriptors.
 For IPC, transfer a real OS handle (for example via SCM_RIGHTS), authenticate
-the peer and version the metadata separately. This crate provides no wire format
-or IPC transport. External images, semaphore operations, concurrent sharing
+the peer and version the metadata separately. On Linux, `raw_gpu_handle_ash::ipc` sends the
+RGH1 buffer descriptor and one FD in a Unix datagram. Run
+`cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
+child that exits before the parent imports them. Never import untrusted input. External images, semaphore operations, concurrent sharing
 and Windows handle adapters remain future work.
 
 ## Checks
