@@ -3,6 +3,43 @@
 //! An [`External`] owns the transport object. A [`BorrowNative`] implementation
 //! instead lends an API-specific object for local use under its owner's guard.
 //! Neither mechanism establishes GPU execution order or memory visibility.
+//!
+//! # Adding a backend
+//!
+//! For a local API, implement the borrow trait on an owner or a newtype.
+//! The guard must outlive the callback. A consumer can depend solely on
+//! the shared native type and this crate.
+//!
+//! ```
+//! use raw_gpu_handle::BorrowNative;
+//! struct NativeBuffer { capacity: u64 }
+//! struct LibraryBuffer(Option<NativeBuffer>);
+//!
+//! impl BorrowNative<NativeBuffer> for LibraryBuffer {
+//!     unsafe fn with_native<R>(&self, f: impl FnOnce(&NativeBuffer) -> R) -> Option<R> {
+//!         self.0.as_ref().map(f)
+//!     }
+//! }
+//!
+//! fn capacity(b: &impl BorrowNative<NativeBuffer>) -> Option<u64> {
+//!     // Only inspect immutable metadata. No reference escapes.
+//!     unsafe { b.with_native(|native| native.capacity) }
+//! }
+//! assert_eq!(capacity(&LibraryBuffer(Some(NativeBuffer { capacity: 64 }))), Some(64));
+//! assert_eq!(capacity(&LibraryBuffer(None)), None);
+//! ```
+//!
+//! For external sharing, use [`Export`] and [`Import`] with the same descriptor
+//! and owned handle on both sides. A transfer is consumed even when import
+//! fails. Never infer the validity of a native resource from its metadata.
+//!
+//! ```compile_fail
+//! use raw_gpu_handle::External;
+//! fn duplicate<D, H>(resource: External<D,H>) {
+//!     drop(resource);
+//!     drop(resource); // An owned transfer cannot be consumed twice.
+//! }
+//! ```
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::num::NonZeroU64;
@@ -32,7 +69,7 @@ pub struct OpaqueFd(pub std::os::fd::OwnedFd);
 #[derive(Debug)]
 pub struct OpaqueWin32(pub std::os::windows::io::OwnedHandle);
 
-/// Vulkan 1.1 dedicated transfer-source profile, usable without linking ash.
+/// Vulkan external resource profiles, usable without linking ash.
 #[cfg(any(unix, windows))]
 pub mod vulkan {
     #[cfg(unix)]
@@ -40,7 +77,7 @@ pub mod vulkan {
     #[cfg(windows)]
     pub use super::OpaqueWin32 as Opaque;
     use super::{Buffer, DeviceId, External};
-    /// Dedicated opaque allocation. For buffers use exclusive TRANSFER_SRC.
+    /// Dedicated opaque allocation. Buffer usage depends on the transfer type.
     /// The whole logical buffer must be initialized and idle before transfer.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct Dedicated {
@@ -53,6 +90,7 @@ pub mod vulkan {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Storage(pub Buffer<Dedicated>);
     pub type StorageTransfer = External<Storage, Opaque>;
+    /// Host-initialized exclusive TRANSFER_SRC, with no producer queue use.
     pub type Transfer = External<Buffer<Dedicated>, Opaque>;
     /// Single-level, single-layer, single-sample optimal RGBA8_UNORM 2D
     /// image with exclusive TRANSFER_SRC | TRANSFER_DST usage. Release to
