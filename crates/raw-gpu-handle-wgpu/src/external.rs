@@ -5,6 +5,10 @@ use wgpu::hal::vulkan::Api;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(
+        "expected a single-layer, single-level, single-sample RGBA8Unorm 2D texture with COPY_SRC usage"
+    )]
+    TextureProfile,
     #[error("invalid or unsupported RGBA8 dimensions")]
     ImageSize,
     #[error("waiting for the image copy failed: {0:?}")]

@@ -120,7 +120,7 @@ impl Device<'_> {
             .src_access_mask(vk::AccessFlags::TRANSFER_READ)
             .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
         unsafe {
-            submit_acquire(&hal, |cmd| {
+            submit_native(&hal, |cmd| {
                 for barrier in [acquire, transition] {
                     raw.cmd_pipeline_barrier(
                         cmd,
@@ -181,7 +181,7 @@ impl Import<raw_gpu_handle::vulkan::Rgba8Image, raw_gpu_handle::vulkan::Opaque> 
 
 // The caller owns exclusive queue access. The pool owns the command buffer
 // and is destroyed on every exit after creation.
-unsafe fn submit_acquire(
+unsafe fn submit_native(
     hal: &wgpu::hal::vulkan::Device,
     record: impl FnOnce(vk::CommandBuffer),
 ) -> Result<(), vk::Result> {
@@ -219,5 +219,130 @@ unsafe fn submit_acquire(
             vk::Fence::null(),
         )?;
         raw.queue_wait_idle(queue)
+    }
+}
+
+impl Device<'_> {
+    /// Snapshot a wgpu RGBA8Unorm texture into a dedicated sampleable Vulkan
+    /// allocation. This makes one GPU copy, releases the new image to EXTERNAL
+    /// in GENERAL and waits for completion. The original remains usable.
+    ///
+    /// # Safety
+    /// The queue and fully initialized texture must belong to this live
+    /// device. Exclude concurrent queue access, texture destruction and
+    /// external access for the entire call.
+    pub unsafe fn export_texture(
+        &self,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+    ) -> Result<ImageTransfer, Error> {
+        use raw_gpu_handle::Export;
+        if texture.format() != wgpu::TextureFormat::Rgba8Unorm
+            || texture.dimension() != wgpu::TextureDimension::D2
+            || texture.depth_or_array_layers() != 1
+            || texture.mip_level_count() != 1
+            || texture.sample_count() != 1
+            || !texture.usage().contains(wgpu::TextureUsages::COPY_SRC)
+        {
+            return Err(Error::TextureProfile);
+        }
+        let hal = unsafe { self.0.as_hal::<Api>() }.ok_or(Error::Unsupported)?;
+        if !hal
+            .enabled_device_extensions()
+            .contains(&raw_gpu_handle_ash::EXTENSION)
+        {
+            return Err(Error::Unsupported);
+        }
+        let raw = hal.raw_device();
+        let owner = unsafe {
+            raw_gpu_handle_ash::Device::new(
+                hal.shared_instance().raw_instance(),
+                hal.raw_physical_device(),
+                raw,
+            )
+        };
+        let output = owner.create_sampled_image(texture.width(), texture.height())?;
+        // Ask wgpu to transition its own image. Do not change the source
+        // layout behind the tracker's back during the native submission.
+        let mut encoder = self.0.create_command_encoder(&Default::default());
+        encoder.transition_resources(
+            std::iter::empty(),
+            std::iter::once(wgpu::TextureTransition {
+                texture,
+                selector: None,
+                state: wgpu::TextureUses::COPY_SRC,
+            }),
+        );
+        let index = queue.submit([encoder.finish()]).ok_or(Error::Unsupported)?;
+        self.0
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(index),
+                timeout: None,
+            })
+            .map_err(Error::Poll)?;
+        let src = unsafe { texture.as_hal::<Api>() }.ok_or(Error::Unsupported)?;
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .level_count(1)
+            .layer_count(1);
+        let base = vk::ImageMemoryBarrier::default()
+            .image(output.raw())
+            .subresource_range(range)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
+        let prepare = base
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+        let transition = base
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::GENERAL)
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::MEMORY_READ);
+        let release = base
+            .old_layout(vk::ImageLayout::GENERAL)
+            .new_layout(vk::ImageLayout::GENERAL)
+            .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
+            .src_queue_family_index(hal.queue_family_index())
+            .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL);
+        let layers = vk::ImageSubresourceLayers::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .layer_count(1);
+        let copy = vk::ImageCopy::default()
+            .src_subresource(layers)
+            .dst_subresource(layers)
+            .extent(vk::Extent3D {
+                width: texture.width(),
+                height: texture.height(),
+                depth: 1,
+            });
+        unsafe {
+            submit_native(&hal, |cmd| {
+                let barrier = |b| {
+                    raw.cmd_pipeline_barrier(
+                        cmd,
+                        vk::PipelineStageFlags::ALL_COMMANDS,
+                        vk::PipelineStageFlags::ALL_COMMANDS,
+                        Default::default(),
+                        &[],
+                        &[],
+                        &[b],
+                    )
+                };
+                barrier(prepare);
+                raw.cmd_copy_image(
+                    cmd,
+                    src.raw_handle(),
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    output.raw(),
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[copy],
+                );
+                barrier(transition);
+                barrier(release);
+            })
+            .map_err(raw_gpu_handle_ash::Error::from)?;
+        }
+        Ok(output.export()?)
     }
 }
