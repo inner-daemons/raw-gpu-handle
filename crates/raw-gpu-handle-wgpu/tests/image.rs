@@ -1,0 +1,187 @@
+#![cfg(any(windows, target_os = "linux"))]
+
+use ash::vk;
+use raw_gpu_handle::{Export, Import};
+use raw_gpu_handle_wgpu as bridge;
+
+// No other thread uses the queue. Complete each submission before destroying
+// its command pool or transferring ownership of the external allocation.
+unsafe fn submit(hal: &wgpu::hal::vulkan::Device, record: impl FnOnce(vk::CommandBuffer)) {
+    let d = hal.raw_device();
+    unsafe {
+        let pool = d
+            .create_command_pool(
+                &vk::CommandPoolCreateInfo::default().queue_family_index(hal.queue_family_index()),
+                None,
+            )
+            .unwrap();
+        let cmd = d
+            .allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(pool)
+                    .command_buffer_count(1),
+            )
+            .unwrap()[0];
+        d.begin_command_buffer(cmd, &Default::default()).unwrap();
+        record(cmd);
+        d.end_command_buffer(cmd).unwrap();
+        let queue = hal.raw_queue();
+        d.queue_submit(
+            queue,
+            &[vk::SubmitInfo::default().command_buffers(&[cmd])],
+            vk::Fence::null(),
+        )
+        .unwrap();
+        d.queue_wait_idle(queue).unwrap();
+        d.destroy_command_pool(pool, None);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Vulkan external RGBA8 images"]
+async fn import_external_pixels() {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..Default::default()
+    });
+    let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
+    let (device, _queue) = adapters.iter().find_map(|a| bridge::open(a).ok()).unwrap();
+    // The guard pins all Vulkan objects. No wgpu calls or concurrent queue
+    // submissions occur while ash records and submits these commands.
+    unsafe {
+        let hal = device.as_hal::<wgpu::hal::vulkan::Api>().unwrap();
+        let d = hal.raw_device();
+        let instance = hal.shared_instance().raw_instance();
+        let physical = hal.raw_physical_device();
+        let owner = raw_gpu_handle_ash::Device::new(instance, physical, d);
+        let family = hal.queue_family_index();
+        let external = vk::QUEUE_FAMILY_EXTERNAL;
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .level_count(1)
+            .layer_count(1);
+        let general = vk::ImageLayout::GENERAL;
+        let stages = vk::PipelineStageFlags::ALL_COMMANDS;
+        let barrier = vk::ImageMemoryBarrier::default()
+            .subresource_range(range)
+            .old_layout(general)
+            .new_layout(general);
+        let src = owner.create_image(17, 9).unwrap();
+        submit(&hal, |cmd| {
+            d.cmd_pipeline_barrier(
+                cmd,
+                stages,
+                stages,
+                Default::default(),
+                &[],
+                &[],
+                &[barrier
+                    .image(src.raw())
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .src_queue_family_index(family)
+                    .dst_queue_family_index(family)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)],
+            );
+            d.cmd_clear_color_image(
+                cmd,
+                src.raw(),
+                general,
+                &vk::ClearColorValue {
+                    float32: [1., 0., 1., 1.],
+                },
+                &[range],
+            );
+            d.cmd_pipeline_barrier(
+                cmd,
+                stages,
+                stages,
+                Default::default(),
+                &[],
+                &[],
+                &[barrier
+                    .image(src.raw())
+                    .src_queue_family_index(family)
+                    .dst_queue_family_index(external)
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)],
+            );
+        });
+        let transfer = src.export().unwrap();
+        let dst = owner.import(transfer).unwrap();
+        let size = 17 * 9 * 4;
+        let buffer = d
+            .create_buffer(
+                &vk::BufferCreateInfo::default()
+                    .size(size)
+                    .usage(vk::BufferUsageFlags::TRANSFER_DST),
+                None,
+            )
+            .unwrap();
+        let req = d.get_buffer_memory_requirements(buffer);
+        let props = instance.get_physical_device_memory_properties(physical);
+        let index = props
+            .memory_types_as_slice()
+            .iter()
+            .enumerate()
+            .position(|(i, m)| {
+                req.memory_type_bits & (1 << i) != 0
+                    && m.property_flags.contains(
+                        vk::MemoryPropertyFlags::HOST_VISIBLE
+                            | vk::MemoryPropertyFlags::HOST_COHERENT,
+                    )
+            })
+            .unwrap();
+        let mem = d
+            .allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(req.size)
+                    .memory_type_index(index as u32),
+                None,
+            )
+            .unwrap();
+        d.bind_buffer_memory(buffer, mem, 0).unwrap();
+        submit(&hal, |cmd| {
+            d.cmd_pipeline_barrier(
+                cmd,
+                stages,
+                stages,
+                Default::default(),
+                &[],
+                &[],
+                &[barrier
+                    .image(dst.raw())
+                    .src_queue_family_index(external)
+                    .dst_queue_family_index(family)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+            );
+            let region = vk::BufferImageCopy::default()
+                .image_extent(vk::Extent3D {
+                    width: 17,
+                    height: 9,
+                    depth: 1,
+                })
+                .image_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .layer_count(1),
+                );
+            d.cmd_copy_image_to_buffer(cmd, dst.raw(), general, buffer, &[region]);
+            d.cmd_pipeline_barrier(
+                cmd,
+                stages,
+                vk::PipelineStageFlags::HOST,
+                Default::default(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::HOST_READ)],
+                &[],
+                &[],
+            );
+        });
+        let ptr = d.map_memory(mem, 0, size, Default::default()).unwrap();
+        let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize).to_vec();
+        d.unmap_memory(mem);
+        d.destroy_buffer(buffer, None);
+        d.free_memory(mem, None);
+        assert_eq!(bytes, [255, 0, 255, 255].repeat(17 * 9));
+    }
+}
