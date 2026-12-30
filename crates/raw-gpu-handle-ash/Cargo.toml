@@ -1,6 +1,7 @@
 [package]
 name = "raw-gpu-handle-ash"
-description = "raw-gpu-handle implementation for the `ash` crate"
+description = "Vulkan (ash) export and import integration for raw-gpu-handle (OPAQUE_FD, DMA-BUF, Win32, D3D12, timeline semaphores)"
+readme = "../../readme.md"
 
 version.workspace = true
 edition.workspace = true
@@ -8,5 +9,15 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
+raw-gpu-handle.workspace = true
+ash.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation"] }
