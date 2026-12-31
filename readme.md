@@ -104,6 +104,17 @@ the socket operation fails. The transport does not submit waits or signals. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
 child that exits before the parent imports them. Never import untrusted input. Concurrent access to one allocation requires a separate protocol.
 
+## Selecting a receiver
+
+For a Vulkan transfer, read the source `DeviceId` from its descriptor before
+opening the receiver. Pass the enumerated wgpu adapters and that identity to
+`raw_gpu_handle_wgpu::matching_adapter`. It compares both device UUID and
+driver UUID and returns `NoMatchingAdapter` if either differs. Use `open` or
+`open_with_semaphores` on the returned adapter. The ash equivalent for
+enumeration is `physical_device_id`. Matching identifies a candidate, while
+the importer checks allocation compatibility. Neither check authenticates
+an IPC peer.
+
 ## Storage buffers
 
 Use `unsafe { bridge.export_buffer(&queue, &source)? }` to snapshot a fully

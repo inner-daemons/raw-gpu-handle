@@ -147,3 +147,34 @@ async fn two_device_handoff() {
         drop(sent);
     }
 }
+
+#[tokio::test]
+#[ignore = "requires Vulkan adapters"]
+async fn match_source_by_device_and_driver() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let mut adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
+    let sources: Vec<_> = adapters.iter().filter_map(bridge::adapter_id).collect();
+    assert!(!sources.is_empty());
+    eprintln!("checking {} Vulkan identities", sources.len());
+    adapters.reverse();
+    for id in sources {
+        let adapter = bridge::matching_adapter(&adapters, id).unwrap();
+        assert_eq!(bridge::adapter_id(adapter), Some(id));
+        let one = std::slice::from_ref(adapter);
+        let mut wrong = id;
+        wrong.driver_uuid[0] ^= 1;
+        assert!(matches!(
+            bridge::matching_adapter(one, wrong),
+            Err(bridge::Error::NoMatchingAdapter)
+        ));
+        let mut wrong = id;
+        wrong.device_uuid[0] ^= 1;
+        assert!(matches!(
+            bridge::matching_adapter(one, wrong),
+            Err(bridge::Error::NoMatchingAdapter)
+        ));
+    }
+}

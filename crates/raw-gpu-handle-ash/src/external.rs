@@ -48,6 +48,27 @@ pub struct Device<'a> {
     raw: &'a ash::Device,
 }
 
+/// Identify a Vulkan physical device before opening a logical device.
+///
+/// # Safety
+/// Use a live Vulkan 1.1+ instance and a physical device enumerated by it.
+pub unsafe fn physical_device_id(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+) -> DeviceId {
+    let mut id = vk::PhysicalDeviceIDProperties::default();
+    unsafe {
+        instance.get_physical_device_properties2(
+            physical,
+            &mut vk::PhysicalDeviceProperties2::default().push_next(&mut id),
+        )
+    };
+    DeviceId {
+        device_uuid: id.device_uuid,
+        driver_uuid: id.driver_uuid,
+    }
+}
+
 impl<'a> Device<'a> {
     /// # Safety
     /// All objects must belong together, support Vulkan 1.1 or later and
@@ -64,18 +85,9 @@ impl<'a> Device<'a> {
         }
     }
 
-    fn id(&self) -> DeviceId {
-        let mut id = vk::PhysicalDeviceIDProperties::default();
-        unsafe {
-            self.instance.get_physical_device_properties2(
-                self.physical,
-                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut id),
-            )
-        };
-        DeviceId {
-            device_uuid: id.device_uuid,
-            driver_uuid: id.driver_uuid,
-        }
+    /// UUID pair used in exported descriptors.
+    pub fn id(&self) -> DeviceId {
+        unsafe { physical_device_id(self.instance, self.physical) }
     }
 
     fn create(
