@@ -491,3 +491,62 @@ async fn shader_reads_snapshot_and_updates_imported_storage() {
     let expected: Vec<_> = (0u32..16).flat_map(|i| (4 * i + 7).to_le_bytes()).collect();
     assert_eq!(&*dst.get_mapped_range(..).unwrap(), expected);
 }
+
+#[tokio::test]
+#[ignore = "requires Vulkan external storage buffers"]
+async fn batched_storage_preserves_order_and_sizes() {
+    let (device, queue) = open_device().await;
+    let bridge = bridge::Device(&device);
+    let make = |size, usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let sizes = [68, 4, 4096, 12];
+    let mut expected = Vec::new();
+    let mut inputs = Vec::new();
+    for (i, size) in sizes.into_iter().enumerate() {
+        let src = make(
+            size,
+            wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        );
+        let bytes: Vec<_> = (0..size).map(|j| (j * 13 + 17 * i as u64) as u8).collect();
+        queue.write_buffer(&src, 0, &bytes);
+        expected.extend(bytes);
+        inputs.push(src);
+    }
+    let invalid = make(8, wgpu::BufferUsages::COPY_DST);
+    // Single queue user with exclusive, fully initialized sources.
+    let transfers = unsafe {
+        assert!(bridge.export_buffers(&queue, &[]).unwrap().is_empty());
+        assert!(bridge.import_buffers(vec![]).unwrap().is_empty());
+        assert!(matches!(
+            bridge.export_buffers(&queue, &[&inputs[0], &invalid]),
+            Err(bridge::Error::BufferProfile)
+        ));
+        bridge
+            .export_buffers(&queue, &inputs.iter().collect::<Vec<_>>())
+            .unwrap()
+    };
+    drop(inputs);
+    let imported = unsafe { bridge.import_buffers(transfers) }.unwrap();
+    assert_eq!(imported.len(), sizes.len());
+    let dst = make(
+        expected.len() as u64,
+        wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut offset = 0;
+    for (buffer, size) in imported.iter().zip(sizes) {
+        assert_eq!(buffer.size(), size);
+        encoder.copy_buffer_to_buffer(buffer, 0, &dst, offset, size);
+        offset += size;
+    }
+    queue.submit([encoder.finish()]).unwrap();
+    dst.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert_eq!(&*dst.get_mapped_range(..).unwrap(), expected);
+}

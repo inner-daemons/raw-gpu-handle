@@ -104,6 +104,69 @@ impl Queue<'_> {
     }
 }
 
+// The caller owns exclusive queue access. The pool owns the command buffer
+// and is destroyed on every exit after creation.
+pub(super) unsafe fn submit_native(
+    hal: &wgpu::hal::vulkan::Device,
+    record: impl FnOnce(vk::CommandBuffer),
+) -> Result<(), vk::Result> {
+    struct Pool<'a>(&'a ash::Device, vk::CommandPool);
+    impl Drop for Pool<'_> {
+        fn drop(&mut self) {
+            unsafe { self.0.destroy_command_pool(self.1, None) }
+        }
+    }
+    let raw = hal.raw_device();
+    unsafe {
+        let pool = Pool(
+            raw,
+            raw.create_command_pool(
+                &vk::CommandPoolCreateInfo::default().queue_family_index(hal.queue_family_index()),
+                None,
+            )?,
+        );
+        let cmd = raw.allocate_command_buffers(
+            &vk::CommandBufferAllocateInfo::default()
+                .command_pool(pool.1)
+                .command_buffer_count(1),
+        )?[0];
+        raw.begin_command_buffer(
+            cmd,
+            &vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+        )?;
+        record(cmd);
+        raw.end_command_buffer(cmd)?;
+        let queue = hal.raw_queue();
+        let fence = raw.create_fence(&Default::default(), None)?;
+        let result = raw
+            .queue_submit(
+                queue,
+                &[vk::SubmitInfo::default().command_buffers(&[cmd])],
+                fence,
+            )
+            .and_then(|()| {
+                // A timeout does not imply completion. Keep all referenced
+                // objects alive while waiting, including on a short driver timeout.
+                loop {
+                    match raw.wait_for_fences(&[fence], true, u64::MAX) {
+                        Err(vk::Result::TIMEOUT) => continue,
+                        Ok(()) => return Ok(()),
+                        Err(err) => {
+                            // The pool may only be freed once work has stopped.
+                            if err != vk::Result::ERROR_DEVICE_LOST {
+                                raw.queue_wait_idle(queue)?;
+                            }
+                            return Err(err);
+                        }
+                    }
+                }
+            });
+        raw.destroy_fence(fence, None);
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
