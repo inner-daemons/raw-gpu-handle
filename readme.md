@@ -187,6 +187,8 @@ Vulkan driver via `VK_DRIVER_FILES`. Optionally set `RGH_BINARY_ICD` and
 signal/wait round trip on the specified driver. For example, this lets
 lavapipe run the external memory tests and SwiftShader run binary semaphores
 on a machine without a discrete GPU.
+Set `RGH_QUEUE_TIMELINE_ICD` to a driver manifest to check local wgpu queue
+waits and signals on one timeline without requiring external semaphore support.
 
 Individual checks
 
