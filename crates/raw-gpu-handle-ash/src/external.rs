@@ -169,7 +169,8 @@ impl<'a> Device<'a> {
     pub fn upload(&self, bytes: &[u8]) -> Result<Upload<'a>, Error> {
         let size = bytes.len() as u64;
         let flags = vk::MemoryPropertyFlags::HOST_COHERENT | vk::MemoryPropertyFlags::HOST_VISIBLE;
-        let (owner, descriptor) = self.exportable(size, USAGE, flags)?;
+        let (owner, descriptor) =
+            self.exportable(size, USAGE, flags, vk::MemoryPropertyFlags::empty())?;
         unsafe {
             let ptr = self
                 .raw
@@ -183,8 +184,12 @@ impl<'a> Device<'a> {
     /// Create an uninitialized storage buffer. Fill the entire buffer, release
     /// ownership to EXTERNAL and finish the submission before export.
     pub fn create_storage(&self, size: u64) -> Result<StorageBuffer<'a>, Error> {
-        let (owner, descriptor) =
-            self.exportable(size, storage_usage(), vk::MemoryPropertyFlags::empty())?;
+        let (owner, descriptor) = self.exportable(
+            size,
+            storage_usage(),
+            vk::MemoryPropertyFlags::empty(),
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )?;
         Ok(StorageBuffer {
             owner,
             descriptor: Storage(descriptor),
@@ -195,16 +200,13 @@ impl<'a> Device<'a> {
         &self,
         size: u64,
         usage: vk::BufferUsageFlags,
-        flags: vk::MemoryPropertyFlags,
+        required: vk::MemoryPropertyFlags,
+        preferred: vk::MemoryPropertyFlags,
     ) -> Result<(Allocation<'a>, Buffer<Dedicated>), Error> {
         let (mut owner, req) =
             self.create(size, usage, vk::ExternalMemoryFeatureFlags::EXPORTABLE)?;
         let index = self
-            .memory_type_index(
-                req.memory_type_bits,
-                flags,
-                vk::MemoryPropertyFlags::empty(),
-            )
+            .memory_type_index(req.memory_type_bits, required, preferred)
             .ok_or(Error::MemoryType)?;
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(owner.buffer);
         let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(KIND);
