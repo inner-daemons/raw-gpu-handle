@@ -197,6 +197,30 @@ mod tests {
         assert!(receive_with_semaphore::<(DeviceId, Semaphore)>(&b).is_err());
     }
     #[test]
+    fn rejected_datagrams_close_every_received_descriptor() {
+        use std::{io::Read, os::unix::net::UnixStream, time::Duration};
+
+        let (a, b) = UnixDatagram::pair().unwrap();
+        // EOF proves the kernel and receiver released every duplicate, even
+        // when validation failed before the ancillary data was consumed.
+        for (len, count) in [(4, 1), (57, 2), (56, 2), (56, 1), (112, 2)] {
+            let (mut probe, endpoint) = UnixStream::pair().unwrap();
+            probe
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let rights = [endpoint.as_fd(); 2];
+            send_frame(&a, &[0; 112][..len], &rights[..count]).unwrap();
+            drop(endpoint);
+            if len == 112 {
+                assert!(receive_with_semaphore::<(DeviceId, Semaphore)>(&b).is_err());
+            } else {
+                assert!(receive_semaphore(&b).is_err());
+            }
+            assert_eq!(probe.read(&mut [0]).unwrap(), 0);
+        }
+    }
+
+    #[test]
     fn rejects_missing_rights_and_bad_frames() {
         let (a, b) = UnixDatagram::pair().unwrap();
         for n in [4, 56, 57] {
