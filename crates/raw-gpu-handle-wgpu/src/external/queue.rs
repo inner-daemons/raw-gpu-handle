@@ -146,24 +146,36 @@ pub(super) unsafe fn submit_native(
                 fence,
             )
             .and_then(|()| {
-                // A timeout does not imply completion. Keep all referenced
-                // objects alive while waiting, including on a short driver timeout.
-                loop {
-                    match raw.wait_for_fences(&[fence], true, u64::MAX) {
-                        Err(vk::Result::TIMEOUT) => continue,
-                        Ok(()) => return Ok(()),
-                        Err(err) => {
-                            // The pool may only be freed once work has stopped.
-                            if err != vk::Result::ERROR_DEVICE_LOST {
-                                raw.queue_wait_idle(queue)?;
-                            }
-                            return Err(err);
-                        }
-                    }
-                }
+                wait_for_completion(
+                    || raw.wait_for_fences(&[fence], true, u64::MAX),
+                    || raw.queue_wait_idle(queue),
+                )
             });
         raw.destroy_fence(fence, None);
         result
+    }
+}
+
+// Once submitted, the pool, fence and all resources borrowed by the caller
+// must survive until completion or device loss. Both Vulkan waits can fail
+// with an allocation error while the queue is still executing.
+fn wait_for_completion(
+    mut fence: impl FnMut() -> Result<(), vk::Result>,
+    mut idle: impl FnMut() -> Result<(), vk::Result>,
+) -> Result<(), vk::Result> {
+    let mut first_error = Ok(());
+    loop {
+        match fence() {
+            Ok(()) => return first_error,
+            Err(vk::Result::TIMEOUT) => continue,
+            Err(vk::Result::ERROR_DEVICE_LOST) => return Err(vk::Result::ERROR_DEVICE_LOST),
+            Err(error) => first_error = first_error.and(Err(error)),
+        }
+        match idle() {
+            Ok(()) => return first_error,
+            Err(vk::Result::ERROR_DEVICE_LOST) => return Err(vk::Result::ERROR_DEVICE_LOST),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
     }
 }
 
@@ -171,6 +183,31 @@ pub(super) unsafe fn submit_native(
 mod tests {
     use super::*;
     use ash::vk::Handle;
+    #[test]
+    fn failed_idle_wait_does_not_release_pending_resources() {
+        let mut waits = [
+            Err(vk::Result::TIMEOUT),
+            Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY),
+            Ok(()),
+        ]
+        .into_iter();
+        let mut fallback = [Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)].into_iter();
+        let result = wait_for_completion(|| waits.next().unwrap(), || fallback.next().unwrap());
+        assert_eq!(result, Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY));
+        assert_eq!(waits.len(), 0);
+        assert_eq!(fallback.len(), 0);
+    }
+
+    #[test]
+    fn device_loss_ends_waits() {
+        let lost = Err(vk::Result::ERROR_DEVICE_LOST);
+        assert_eq!(wait_for_completion(|| lost, || unreachable!()), lost);
+        assert_eq!(
+            wait_for_completion(|| Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY), || lost),
+            lost
+        );
+    }
+
     #[test]
     fn checks_order_before_staging() {
         let point = |payload| SemaphorePoint {
