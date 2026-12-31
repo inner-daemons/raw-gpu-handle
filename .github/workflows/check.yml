@@ -13,7 +13,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.88.0 --profile minimal
@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Install Mesa software Vulkan
@@ -51,3 +51,4 @@ jobs:
       - name: Test external memory, IPC and queue synchronization
         run: |
           cargo test --locked -p demo -p raw-gpu-handle-wgpu -- --ignored --nocapture --skip two_device_handoff --skip ipc_binary_handoff
+          cargo run --locked -p demo -- --ipc
