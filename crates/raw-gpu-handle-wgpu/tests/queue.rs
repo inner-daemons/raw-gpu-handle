@@ -101,3 +101,49 @@ async fn binary_queue() {
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "requires external semaphore and memory support on two logical devices"]
+async fn two_device_handoff() {
+    use raw_gpu_handle::{Export, Import};
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
+    let (adapter, (sender, tx)) = adapters
+        .iter()
+        .find_map(|adapter| {
+            bridge::open_with_semaphores(adapter)
+                .ok()
+                .map(|p| (adapter, p))
+        })
+        .unwrap();
+    let (receiver, rx) = bridge::open_with_semaphores(adapter).unwrap();
+    let producer = bridge::Device(&sender);
+    let consumer = bridge::Device(&receiver);
+    for bytes in [b"one-shot", b"handoff!"] {
+        // Host-coherent write and unmap precede both submissions. No queue
+        // has used the allocation, so it needs no ownership transfer.
+        let memory = producer
+            .with_ash(|d| d.upload(bytes).unwrap().export().unwrap())
+            .unwrap();
+        let marker = sender.create_command_encoder(&Default::default()).finish();
+        let (payload, sent) = unsafe { producer.signal_binary(&tx, [marker]) }.unwrap();
+        let src = unsafe { consumer.import(memory) }.unwrap();
+        let dst = receiver.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut copy = receiver.create_command_encoder(&Default::default());
+        copy.copy_buffer_to_buffer(&src, 0, &dst, 0, 8);
+        // No intervening poll. Only the receiver waits on this payload.
+        let received = unsafe { consumer.wait_binary(&rx, [copy.finish()], payload) }.unwrap();
+        dst.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+        received.finish().unwrap();
+        assert_eq!(&*dst.get_mapped_range(..).unwrap(), bytes);
+        drop(sent);
+    }
+}
