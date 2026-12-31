@@ -5,6 +5,10 @@ use wgpu::hal::vulkan::Api;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Submit(#[from] SubmitError),
+    #[error("requires binary external semaphore support on this device")]
+    BinaryUnsupported,
     #[error("expected nonempty COPY_SRC buffer with a multiple of four bytes")]
     BufferProfile,
     #[error(
@@ -221,3 +225,5 @@ mod storage;
 
 mod queue;
 pub use queue::{Queue, SemaphorePoint, SubmitError};
+mod binary;
+pub use binary::PendingSubmission;

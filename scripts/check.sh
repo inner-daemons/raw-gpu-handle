@@ -15,7 +15,7 @@ done
 if [[ ${RGH_VULKAN:-0} == 1 ]]; then
     # Keep capability-specific tests separate. No silent fallback to a
     # software mock or to a different semaphore type.
-    cargo test --locked -p demo -p raw-gpu-handle-wgpu -- --ignored --nocapture
+    cargo test --locked -p demo -p raw-gpu-handle-wgpu -- --ignored --nocapture --skip two_device_handoff
 fi
 if [[ ${RGH_METAL:-0} == 1 ]]; then
     [[ $(uname -s) == Darwin ]] || { echo "Metal requires macOS" >&2; exit 1; }
@@ -33,5 +33,5 @@ for kind in binary timeline; do
 done
 if [[ -n ${RGH_BINARY_ICD:-} ]]; then
     VK_DRIVER_FILES="$RGH_BINARY_ICD" RGH_QUEUE_EXTERNAL=1 cargo test --locked \
-        -p raw-gpu-handle-wgpu --test queue binary_queue -- --exact --ignored --nocapture
+        -p raw-gpu-handle-wgpu --test queue -- --ignored --nocapture
 fi

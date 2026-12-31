@@ -177,13 +177,26 @@ Individual checks
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
-# On Linux with a compatible Vulkan implementation
-cargo test --locked --workspace -- --include-ignored
+# On a Vulkan implementation without external semaphore support
+RGH_VULKAN=1 ./scripts/check.sh
 # Read pixels in wgpu after the Vulkan producer process exits
 cargo test --locked -p raw-gpu-handle-wgpu --test image child_image_to_wgpu -- --ignored
 ```
 
 ## External synchronization
+
+For one binary handoff, open both devices with `open_with_semaphores`.
+Call `producer.signal_binary(&tx, commands)` to submit work and obtain a
+transfer and a completion guard. Pass the transfer once to
+`consumer.wait_binary(&rx, commands, transfer)`. Both calls are unsafe.
+Serialize queue access, use the matching device on each side and arrange
+any necessary queue ownership or image layout transitions.
+
+Keep both guards alive to avoid a host wait between submissions. Call
+`finish()` to observe completion errors. Dropping a guard waits for its
+submission and can run wgpu callbacks, so avoid dropping inside a callback
+or under a HAL lock. The [two-device test](crates/raw-gpu-handle-wgpu/tests/queue.rs)
+shows a handoff between independent Vulkan devices on one adapter.
 
 `raw_gpu_handle_wgpu::Queue(&queue).submit_synced(commands, waits, signals)`
 attaches Vulkan semaphore points to a wgpu submission. This unsafe call
