@@ -21,9 +21,12 @@ edition = "2024"
 rust-version = "1.88"
 repository = "https://github.com/inner-daemons/raw-gpu-handle"
 license = "MIT OR Apache-2.0"
+readme = "readme.md"
 keywords = ["graphics", "gpu"]
 
 [workspace.dependencies]
-raw-gpu-handle = { path = "crates/raw-gpu-handle" }
+raw-gpu-handle = { version = "0.0.1", path = "crates/raw-gpu-handle" }
+raw-gpu-handle-ash = { version = "0.0.1", path = "crates/raw-gpu-handle-ash" }
+raw-gpu-handle-ipc = { version = "0.0.1", path = "crates/raw-gpu-handle-ipc" }
 raw-gpu-handle-wgpu = { path = "crates/raw-gpu-handle-wgpu" }
 wgpu = { version = "=31.0.1", features = ["vulkan-portability"] }
