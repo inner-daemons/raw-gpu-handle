@@ -22,17 +22,7 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
-    let (device, queue) = adapters
-        .iter()
-        .find_map(|adapter| match bridge::open(adapter) {
-            Ok(pair) => Some(pair),
-            Err(e) => {
-                eprintln!("{}: {e}", adapter.get_info().name);
-                None
-            }
-        })
-        .ok_or("no Vulkan adapter with opaque handle support")?;
-    let bridge = bridge::Device(&device);
+    let sizes = [4, 68, 4096];
     #[cfg(target_os = "linux")]
     use raw_gpu_handle_ipc as ipc;
     #[cfg(target_os = "linux")]
@@ -46,7 +36,7 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     // The parent receives from a private socket pair. Only our own child
     // produces metadata, never an externally supplied socket or path.
     #[cfg(target_os = "linux")]
-    let receiver = if mode == Some("--ipc") {
+    let mut receiver = if mode == Some("--ipc") {
         let (rx, tx) = UnixDatagram::pair()?;
         let status = Command::new(std::env::current_exe()?)
             .arg("--producer")
@@ -56,37 +46,52 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
             return Err("GPU producer failed".into());
         }
         rx.set_nonblocking(true)?;
-        Some(rx)
+        let transfers = sizes
+            .iter()
+            .map(|_| ipc::receive(&rx))
+            .collect::<Result<Vec<_>, _>>()?;
+        Some(transfers.into_iter())
     } else {
         None
     };
-    let sizes = [4, 68, 4096];
+
     #[cfg(windows)]
     let mut receiver = if mode == Some("--ipc") {
         Some(win32::collect(sizes.len())?)
     } else {
         None
     };
+    let (device, queue) = if let Some(rx) = &receiver {
+        let first = rx.as_slice().first().ok_or("missing transfer")?;
+        let source = first.descriptor.memory.id;
+        if rx
+            .as_slice()
+            .iter()
+            .any(|t| t.descriptor.memory.id != source)
+        {
+            return Err("multiple source devices in a single batch".into());
+        }
+        bridge::open(bridge::matching_adapter(&adapters, source)?)?
+    } else {
+        adapters
+            .iter()
+            .find_map(|adapter| bridge::open(adapter).ok())
+            .ok_or("no Vulkan adapter with opaque handle support")?
+    };
+    let bridge = bridge::Device(&device);
     for size in sizes {
         let bytes: Vec<u8> = (0..size).map(|i| (i * 37 + 11) as u8).collect();
-        #[cfg(target_os = "linux")]
-        let transfer = if let Some(rx) = &receiver {
-            ipc::receive(rx)?
-        } else {
-            let t = bridge.with_ash(|ash| ash.upload(&bytes)?.export())??;
-            if mode == Some("--producer") {
-                let socket = UnixDatagram::from(std::io::stdin().as_fd().try_clone_to_owned()?);
-                ipc::send(&socket, t)?;
-                continue;
-            }
-            t
-        };
-        #[cfg(windows)]
         let transfer = if let Some(rx) = &mut receiver {
             rx.next().ok_or("missing transfer")?
         } else {
             let t = bridge.with_ash(|ash| ash.upload(&bytes)?.export())??;
             if mode == Some("--producer") {
+                #[cfg(target_os = "linux")]
+                {
+                    let socket = UnixDatagram::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+                    ipc::send(&socket, t)?;
+                }
+                #[cfg(windows)]
                 win32::send(t)?;
                 continue;
             }
