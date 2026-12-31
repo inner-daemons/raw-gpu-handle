@@ -20,6 +20,25 @@ const USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::TRANSFER_SRC;
 
 pub use raw_gpu_handle::vulkan::{Dedicated, Storage, StorageTransfer, Transfer};
 
+/// Pick an allowed memory type with all the `required` flags, favoring one
+/// that also has the `preferred` flags.
+fn memory_type_index(
+    types: &[vk::MemoryType],
+    allowed: u32,
+    required: vk::MemoryPropertyFlags,
+    preferred: vk::MemoryPropertyFlags,
+) -> Option<u32> {
+    let find = |flags| {
+        types
+            .iter()
+            .enumerate()
+            .position(|(i, t)| allowed & (1 << i) != 0 && t.property_flags.contains(flags))
+    };
+    find(required | preferred)
+        .or_else(|| find(required))
+        .map(|i| i as u32)
+}
+
 fn storage_usage() -> vk::BufferUsageFlags {
     USAGE | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::STORAGE_BUFFER
 }
@@ -88,6 +107,19 @@ impl<'a> Device<'a> {
     /// UUID pair used in exported descriptors.
     pub fn id(&self) -> DeviceId {
         unsafe { physical_device_id(self.instance, self.physical) }
+    }
+
+    fn memory_type_index(
+        &self,
+        allowed: u32,
+        required: vk::MemoryPropertyFlags,
+        preferred: vk::MemoryPropertyFlags,
+    ) -> Option<u32> {
+        let props = unsafe {
+            self.instance
+                .get_physical_device_memory_properties(self.physical)
+        };
+        memory_type_index(props.memory_types_as_slice(), allowed, required, preferred)
     }
 
     fn create(
@@ -167,19 +199,13 @@ impl<'a> Device<'a> {
     ) -> Result<(Allocation<'a>, Buffer<Dedicated>), Error> {
         let (mut owner, req) =
             self.create(size, usage, vk::ExternalMemoryFeatureFlags::EXPORTABLE)?;
-        let props = unsafe {
-            self.instance
-                .get_physical_device_memory_properties(self.physical)
-        };
-
-        let index = props
-            .memory_types_as_slice()
-            .iter()
-            .enumerate()
-            .position(|(i, t)| {
-                req.memory_type_bits & (1 << i) != 0 && t.property_flags.contains(flags)
-            })
-            .ok_or(Error::MemoryType)? as u32;
+        let index = self
+            .memory_type_index(
+                req.memory_type_bits,
+                flags,
+                vk::MemoryPropertyFlags::empty(),
+            )
+            .ok_or(Error::MemoryType)?;
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(owner.buffer);
         let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(KIND);
         let info = vk::MemoryAllocateInfo::default()
@@ -327,6 +353,28 @@ impl<'a> Device<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selects_preferred_then_required_memory_types() {
+        use vk::MemoryPropertyFlags as Flags;
+        let types = [
+            Flags::HOST_VISIBLE,
+            Flags::DEVICE_LOCAL,
+            Flags::DEVICE_LOCAL,
+        ]
+        .map(|f| vk::MemoryType {
+            property_flags: f,
+            heap_index: 0,
+        });
+        let pick =
+            |allowed, required| memory_type_index(&types, allowed, required, Flags::DEVICE_LOCAL);
+        assert_eq!(pick(0b111, Flags::empty()), Some(1));
+        assert_eq!(pick(0b101, Flags::empty()), Some(2));
+        assert_eq!(pick(0b001, Flags::empty()), Some(0));
+        assert_eq!(pick(0b111, Flags::HOST_VISIBLE), Some(0));
+        assert_eq!(pick(0b110, Flags::HOST_VISIBLE), None);
+        assert_eq!(pick(0, Flags::empty()), None);
+    }
+
     #[test]
     fn checks_device_size_and_memory_mask() {
         let id = DeviceId {

@@ -125,7 +125,8 @@ impl<'a> Device<'a> {
         let memory = Dedicated {
             id,
             allocation_size: req.size,
-            memory_type: req.memory_type_bits.trailing_zeros(),
+            // Chosen below when exporting; imports use the producer's type.
+            memory_type: 0,
         };
         let mut owner = Image {
             device: *self,
@@ -155,10 +156,18 @@ impl<'a> Device<'a> {
             if req.memory_type_bits == 0 {
                 return Err(Error::Unsupported);
             }
+            let index = self
+                .memory_type_index(
+                    req.memory_type_bits,
+                    vk::MemoryPropertyFlags::empty(),
+                    vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                )
+                .ok_or(Error::Unsupported)?;
+            owner.desc.memory.memory_type = index;
             let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(KIND);
             let alloc = vk::MemoryAllocateInfo::default()
                 .allocation_size(req.size)
-                .memory_type_index(memory.memory_type)
+                .memory_type_index(index)
                 .push_next(&mut dedicated)
                 .push_next(&mut export);
             owner.memory = unsafe { self.raw.allocate_memory(&alloc, None)? };
