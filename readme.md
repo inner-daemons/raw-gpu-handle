@@ -99,6 +99,12 @@ the peer and version the metadata separately. On Linux, `raw_gpu_handle_ipc` (al
 one descriptor and one FD per Unix datagram. Use `send` / `receive` for
 buffers (RGH1), `send_image` / `receive_image` for images (RGI1 transfer-only, RGI2 sampleable), and
 `send_semaphore` / `receive_semaphore` for semaphore references (RGS1).
+For a resource paired with a semaphore, use `send_with_semaphore` and
+`receive_with_semaphore`. The two 56-byte frames and two FDs travel in one
+datagram, in resource-then-semaphore order. Check that the descriptors
+identify the expected device and driver. Pairing is atomic on the socket,
+but the caller still owns synchronization and resource state transitions.
+
 Each receiver rejects mismatched types. Sending consumes the handle even if
 the socket operation fails. The transport does not submit waits or signals. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted

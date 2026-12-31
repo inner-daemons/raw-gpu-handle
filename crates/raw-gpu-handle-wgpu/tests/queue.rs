@@ -105,7 +105,7 @@ async fn binary_queue() {
 #[tokio::test]
 #[ignore = "requires external semaphore and memory support on two logical devices"]
 async fn two_device_handoff() {
-    use raw_gpu_handle::{Export, Import};
+    use raw_gpu_handle::Export;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -121,7 +121,7 @@ async fn two_device_handoff() {
         .unwrap();
     let (receiver, rx) = bridge::open_with_semaphores(adapter).unwrap();
     let producer = bridge::Device(&sender);
-    let consumer = bridge::Device(&receiver);
+
     for bytes in [b"one-shot", b"handoff!"] {
         // Host-coherent write and unmap precede both submissions. No queue
         // has used the allocation, so it needs no ownership transfer.
@@ -130,20 +130,7 @@ async fn two_device_handoff() {
             .unwrap();
         let marker = sender.create_command_encoder(&Default::default()).finish();
         let (payload, sent) = unsafe { producer.signal_binary(&tx, [marker]) }.unwrap();
-        let src = unsafe { consumer.import(memory) }.unwrap();
-        let dst = receiver.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 8,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut copy = receiver.create_command_encoder(&Default::default());
-        copy.copy_buffer_to_buffer(&src, 0, &dst, 0, 8);
-        // No intervening poll. Only the receiver waits on this payload.
-        let received = unsafe { consumer.wait_binary(&rx, [copy.finish()], payload) }.unwrap();
-        dst.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
-        received.finish().unwrap();
-        assert_eq!(&*dst.get_mapped_range(..).unwrap(), bytes);
+        verify_handoff(&receiver, &rx, memory, payload, bytes);
         drop(sent);
     }
 }
@@ -177,4 +164,84 @@ async fn match_source_by_device_and_driver() {
             Err(bridge::Error::NoMatchingAdapter)
         ));
     }
+}
+
+fn verify_handoff(
+    receiver: &wgpu::Device,
+    rx: &wgpu::Queue,
+    memory: raw_gpu_handle::vulkan::Transfer,
+    payload: raw_gpu_handle::vulkan::SemaphoreTransfer,
+    bytes: &[u8; 8],
+) {
+    use raw_gpu_handle::Import;
+    assert_eq!(memory.descriptor.memory.id, payload.descriptor.0);
+    let consumer = bridge::Device(receiver);
+    let src = unsafe { consumer.import(memory) }.unwrap();
+    let dst = receiver.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 8,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut copy = receiver.create_command_encoder(&Default::default());
+    copy.copy_buffer_to_buffer(&src, 0, &dst, 0, 8);
+    // No intervening poll. Only the receiver waits on this payload.
+    let received = unsafe { consumer.wait_binary(rx, [copy.finish()], payload) }.unwrap();
+    dst.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+    received.finish().unwrap();
+    assert_eq!(&*dst.get_mapped_range(..).unwrap(), bytes);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires external semaphore and memory support in separate processes"]
+async fn ipc_binary_handoff() {
+    use raw_gpu_handle::Export;
+    use raw_gpu_handle_ash::ipc;
+    use std::{
+        os::{
+            fd::{AsFd, OwnedFd},
+            unix::net::UnixDatagram,
+        },
+        process::{Command, Stdio},
+    };
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
+    let bytes = b"ipc pair";
+    if std::env::var_os("RGH_SIGNAL_CHILD").is_some() {
+        let socket = UnixDatagram::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
+        let (sender, tx) = adapters
+            .iter()
+            .find_map(|a| bridge::open_with_semaphores(a).ok())
+            .unwrap();
+        let producer = bridge::Device(&sender);
+        let memory = producer
+            .with_ash(|d| d.upload(bytes).unwrap().export().unwrap())
+            .unwrap();
+        let marker = sender.create_command_encoder(&Default::default()).finish();
+        let (payload, sent) = unsafe { producer.signal_binary(&tx, [marker]) }.unwrap();
+        ipc::send_with_semaphore(&socket, memory, payload).unwrap();
+        sent.finish().unwrap();
+        return;
+    }
+    let (parent, child) = UnixDatagram::pair().unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "ipc_binary_handoff"])
+        .env("RGH_SIGNAL_CHILD", "1")
+        .stdin(Stdio::from(OwnedFd::from(child)))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // The private socket is inherited only by the known producer.
+    parent.set_nonblocking(true).unwrap();
+    let (memory, payload) = ipc::receive_with_semaphore::<
+        raw_gpu_handle::Buffer<raw_gpu_handle::vulkan::Dedicated>,
+    >(&parent)
+    .unwrap();
+    let adapter = bridge::matching_adapter(&adapters, memory.descriptor.memory.id).unwrap();
+    let (device, queue) = bridge::open_with_semaphores(adapter).unwrap();
+    verify_handoff(&device, &queue, memory, payload, bytes);
 }
