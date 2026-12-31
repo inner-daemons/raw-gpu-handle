@@ -283,7 +283,9 @@ fn verify_texture(
         for (row, want) in buffer
             .get_mapped_range(..)
             .unwrap()
-            .chunks_exact(256)
+            .as_chunks::<256>()
+            .0
+            .iter()
             .zip(expected.chunks_exact(width))
         {
             assert_eq!(&row[..width], want);
@@ -412,7 +414,7 @@ async fn wgpu_snapshot_survives_overwrite() {
     dst.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let mapped = dst.get_mapped_range(..).unwrap();
-    for (row, data) in mapped.chunks_exact(256).enumerate() {
+    for (row, data) in mapped.as_chunks::<256>().0.iter().enumerate() {
         if row < 19 {
             assert_eq!(&data[..148], &bytes[row * 148..(row + 1) * 148]);
         } else {

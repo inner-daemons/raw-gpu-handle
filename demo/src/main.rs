@@ -214,8 +214,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (pixels, data) = mapped.split_at(offset as usize);
     if data != bytes
         || pixels
-            .chunks_exact(256)
-            .zip(bytes.chunks_exact(148))
+            .as_chunks::<256>()
+            .0
+            .iter()
+            .zip(bytes.as_chunks::<148>().0.iter())
             .any(|(row, expected)| &row[..148] != expected)
     {
         return Err("Metal import readback mismatch".into());
