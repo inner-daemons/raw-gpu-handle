@@ -1,0 +1,53 @@
+name: Check
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: rustup default stable
+      - shell: bash
+        run: ./scripts/check.sh
+      - if: runner.os == 'Linux'
+        run: ./scripts/package.sh
+
+  minimum-rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.88.0 --profile minimal
+      - run: cargo +1.88.0 check --locked --workspace --all-targets
+
+  vulkan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Mesa software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+          driver=$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)
+          test -f "$driver"
+          echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
+          echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
+      - name: Test external memory, IPC and queue synchronization
+        run: |
+          cargo test --locked -p demo -p raw-gpu-handle-wgpu -- --ignored --nocapture --skip two_device_handoff --skip ipc_binary_handoff
