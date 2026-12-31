@@ -200,6 +200,7 @@ cargo fmt --all -- --check
 RGH_VULKAN=1 ./scripts/check.sh
 # Read pixels in wgpu after the Vulkan producer process exits
 cargo test --locked -p raw-gpu-handle-wgpu --test image child_image_to_wgpu -- --ignored
+cargo test --locked -p raw-gpu-handle-wgpu --test image child_wgpu_snapshot -- --ignored
 ```
 
 ## External synchronization
