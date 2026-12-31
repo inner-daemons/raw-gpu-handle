@@ -27,6 +27,16 @@ pub enum Error {
     Open(wgpu::hal::DeviceError),
     #[error(transparent)]
     Request(#[from] wgpu::RequestDeviceError),
+    #[error("unsupported features were requested: {0}")]
+    UnsupportedFeatures(wgpu::Features),
+    #[error("experimental features were requested but not enabled: {0}")]
+    ExperimentalFeaturesNotEnabled(wgpu::Features),
+    #[error("requested {name} of {requested} exceeds the adapter limit of {allowed}")]
+    LimitExceeded {
+        name: &'static str,
+        requested: u64,
+        allowed: u64,
+    },
     #[error(transparent)]
     Vulkan(#[from] raw_gpu_handle_ash::Error),
     #[error("buffer exceeds wgpu device limits")]
@@ -60,23 +70,58 @@ pub fn matching_adapter(
         .ok_or(Error::NoMatchingAdapter)
 }
 
-/// Open a default wgpu device with opaque handle support. Synchronization
-/// extensions are independent and deliberately not requested.
-pub fn open(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), Error> {
-    open_with_extensions(adapter, false)
+/// Open a wgpu device with opaque handle support, using the features, limits
+/// and other settings in `desc`. Synchronization extensions are independent
+/// and deliberately not requested. Features or limits that the adapter does
+/// not support are rejected before the device is opened.
+pub fn open(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(wgpu::Device, wgpu::Queue), Error> {
+    open_with_extensions(adapter, desc, false)
 }
 
-/// Request external semaphore support in addition to memory. This does not
+/// Like [`open`], but also request external semaphore support. This does not
 /// enable timeline features or arrange queue waits on the caller's behalf.
-pub fn open_with_semaphores(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), Error> {
-    open_with_extensions(adapter, true)
+pub fn open_with_semaphores(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(wgpu::Device, wgpu::Queue), Error> {
+    open_with_extensions(adapter, desc, true)
+}
+
+/// Opening through the HAL skips the checks made by `request_device`, so
+/// repeat the feature and limit checks here.
+fn check_descriptor(
+    features: wgpu::Features,
+    limits: &wgpu::Limits,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(), Error> {
+    let missing = desc.required_features - features;
+    if !missing.is_empty() {
+        return Err(Error::UnsupportedFeatures(missing));
+    }
+    let experimental = desc.required_features & wgpu::Features::all_experimental_mask();
+    if !experimental.is_empty() && !desc.experimental_features.is_enabled() {
+        return Err(Error::ExperimentalFeaturesNotEnabled(experimental));
+    }
+    let mut result = Ok(());
+    desc.required_limits
+        .check_limits_with_fail_fn(limits, true, |name, requested, allowed| {
+            result = Err(Error::LimitExceeded {
+                name,
+                requested,
+                allowed,
+            })
+        });
+    result
 }
 
 fn open_with_extensions(
     adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
     sync: bool,
 ) -> Result<(wgpu::Device, wgpu::Queue), Error> {
-    let desc = wgpu::DeviceDescriptor::default();
     let mut extensions = vec![raw_gpu_handle_ash::EXTENSION];
     if sync {
         extensions.push(raw_gpu_handle_ash::SEMAPHORE_EXTENSION)
@@ -89,6 +134,7 @@ fn open_with_extensions(
         {
             return Err(Error::Unsupported);
         }
+        check_descriptor(adapter.features(), &adapter.limits(), desc)?;
         hal.open_with_callback(
             desc.required_features,
             &desc.required_limits,
@@ -103,8 +149,9 @@ fn open_with_extensions(
         )
         .map_err(Error::Open)?
     };
-    // Same adapter and unmodified default features as the HAL request.
-    Ok(unsafe { adapter.create_device_from_hal::<Api>(device, &desc)? })
+    // `device` was opened on this adapter with the features and limits in
+    // `desc`, which were checked against the adapter's above.
+    Ok(unsafe { adapter.create_device_from_hal::<Api>(device, desc)? })
 }
 
 use super::Device;
@@ -170,6 +217,33 @@ mod tests {
     use raw_gpu_handle::BorrowNative;
 
     #[test]
+    fn rejects_unsupported_descriptors() {
+        let features = wgpu::Features::empty();
+        let limits = wgpu::Limits::default();
+        let mut desc = wgpu::DeviceDescriptor::default();
+        assert!(check_descriptor(features, &limits, &desc).is_ok());
+        desc.required_features = wgpu::Features::TIMESTAMP_QUERY;
+        assert!(matches!(
+            check_descriptor(features, &limits, &desc),
+            Err(Error::UnsupportedFeatures(wgpu::Features::TIMESTAMP_QUERY))
+        ));
+        desc.required_features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        assert!(matches!(
+            check_descriptor(desc.required_features, &limits, &desc),
+            Err(Error::ExperimentalFeaturesNotEnabled(_))
+        ));
+        desc.required_features = features;
+        desc.required_limits.max_buffer_size += 1;
+        assert!(matches!(
+            check_descriptor(features, &limits, &desc),
+            Err(Error::LimitExceeded {
+                name: "max_buffer_size",
+                ..
+            })
+        ));
+    }
+
+    #[test]
     #[ignore = "requires Vulkan 1.1 with external memory"]
     fn native_handles_and_upload_errors() {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -187,12 +261,15 @@ mod tests {
             {
                 drop(hal);
                 assert!(matches!(
-                    open_with_semaphores(adapter),
+                    open_with_semaphores(adapter, &Default::default()),
                     Err(Error::Unsupported)
                 ));
             }
         }
-        let (device, _queue) = adapters.iter().find_map(|a| open(a).ok()).unwrap();
+        let (device, _queue) = adapters
+            .iter()
+            .find_map(|a| open(a, &Default::default()).ok())
+            .unwrap();
         let wrapper = Device(&device);
         wrapper
             .with_ash(|d| {

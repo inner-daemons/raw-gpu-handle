@@ -116,7 +116,9 @@ For a Vulkan transfer, read the source `DeviceId` from its descriptor before
 opening the receiver. Pass the enumerated wgpu adapters and that identity to
 `raw_gpu_handle_wgpu::matching_adapter`. It compares both device UUID and
 driver UUID and returns `NoMatchingAdapter` if either differs. Use `open` or
-`open_with_semaphores` on the returned adapter. The ash equivalent for
+`open_with_semaphores` on the returned adapter, passing a
+`wgpu::DeviceDescriptor` with the features, limits and memory hints you
+need. The ash equivalent for
 enumeration is `physical_device_id`. Matching identifies a candidate, while
 the importer checks allocation compatibility. Neither check authenticates
 an IPC peer.

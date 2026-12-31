@@ -71,11 +71,14 @@ async fn round_trip(mode: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         {
             return Err("multiple source devices in a single batch".into());
         }
-        bridge::open(bridge::matching_adapter(&adapters, source)?)?
+        bridge::open(
+            bridge::matching_adapter(&adapters, source)?,
+            &Default::default(),
+        )?
     } else {
         adapters
             .iter()
-            .find_map(|adapter| bridge::open(adapter).ok())
+            .find_map(|adapter| bridge::open(adapter, &Default::default()).ok())
             .ok_or("no Vulkan adapter with opaque handle support")?
     };
     let bridge = bridge::Device(&device);

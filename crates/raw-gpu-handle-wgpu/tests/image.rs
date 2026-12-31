@@ -240,7 +240,10 @@ async fn open_device() -> (wgpu::Device, wgpu::Queue) {
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
-    adapters.iter().find_map(|a| bridge::open(a).ok()).unwrap()
+    adapters
+        .iter()
+        .find_map(|a| bridge::open(a, &Default::default()).ok())
+        .unwrap()
 }
 
 // The caller supplies a fully released image from this test's trusted producer.
@@ -333,7 +336,7 @@ async fn check_child(producer: &str, expected: &[u8]) {
     });
     let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
     let adapter = bridge::matching_adapter(&adapters, transfer.descriptor.memory.id).unwrap();
-    let (device, queue) = bridge::open(adapter).unwrap();
+    let (device, queue) = bridge::open(adapter, &Default::default()).unwrap();
     // Private socket pair inherited only by the known producer above.
     let texture = unsafe { bridge::Device(&device).import(transfer).unwrap() };
     verify_texture(&device, &queue, texture, expected);

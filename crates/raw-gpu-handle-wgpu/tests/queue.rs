@@ -17,9 +17,9 @@ async fn binary_queue() {
         .iter()
         .find_map(|adapter| {
             if external {
-                bridge::open_with_semaphores(adapter).ok()
+                bridge::open_with_semaphores(adapter, &Default::default()).ok()
             } else {
-                bridge::open(adapter).ok()
+                bridge::open(adapter, &Default::default()).ok()
             }
         })
         .expect("no compatible Vulkan adapter");
@@ -114,12 +114,12 @@ async fn two_device_handoff() {
     let (adapter, (sender, tx)) = adapters
         .iter()
         .find_map(|adapter| {
-            bridge::open_with_semaphores(adapter)
+            bridge::open_with_semaphores(adapter, &Default::default())
                 .ok()
                 .map(|p| (adapter, p))
         })
         .unwrap();
-    let (receiver, rx) = bridge::open_with_semaphores(adapter).unwrap();
+    let (receiver, rx) = bridge::open_with_semaphores(adapter, &Default::default()).unwrap();
     let producer = bridge::Device(&sender);
 
     for bytes in [b"one-shot", b"handoff!"] {
@@ -215,7 +215,7 @@ async fn ipc_binary_handoff() {
         let socket = UnixDatagram::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
         let (sender, tx) = adapters
             .iter()
-            .find_map(|a| bridge::open_with_semaphores(a).ok())
+            .find_map(|a| bridge::open_with_semaphores(a, &Default::default()).ok())
             .unwrap();
         let producer = bridge::Device(&sender);
         let memory = producer
@@ -242,7 +242,7 @@ async fn ipc_binary_handoff() {
     >(&parent)
     .unwrap();
     let adapter = bridge::matching_adapter(&adapters, memory.descriptor.memory.id).unwrap();
-    let (device, queue) = bridge::open_with_semaphores(adapter).unwrap();
+    let (device, queue) = bridge::open_with_semaphores(adapter, &Default::default()).unwrap();
     verify_handoff(&device, &queue, memory, payload, bytes);
 }
 
@@ -255,7 +255,10 @@ async fn timeline_queue() {
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
-    let (device, queue) = adapters.iter().find_map(|a| bridge::open(a).ok()).unwrap();
+    let (device, queue) = adapters
+        .iter()
+        .find_map(|a| bridge::open(a, &Default::default()).ok())
+        .unwrap();
     let hal = unsafe { device.as_hal::<wgpu::hal::vulkan::Api>() }.unwrap();
     // Allocate an independent fence. wgpu retains exclusive control of its own timeline.
     let fence = unsafe { hal.create_fence() }.unwrap();
