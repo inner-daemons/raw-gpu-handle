@@ -151,7 +151,7 @@ async fn check_pixels(path: Path) {
                     .unwrap()
             };
             drop(hal);
-            verify_texture(&device, &queue, texture);
+            verify_texture(&device, &queue, texture, &[255, 0, 255, 255].repeat(17 * 9));
             return;
         }
         let dst = owner.import(transfer).unwrap();
@@ -244,7 +244,12 @@ async fn open_device() -> (wgpu::Device, wgpu::Queue) {
 }
 
 // The caller supplies a fully released image from this test's trusted producer.
-fn verify_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: wgpu::Texture) {
+fn verify_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: wgpu::Texture,
+    expected: &[u8],
+) {
     {
         assert!(
             texture
@@ -253,7 +258,7 @@ fn verify_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: wgpu::Tex
         );
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 256 * 9,
+            size: 256 * u64::from(texture.height()),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -270,11 +275,18 @@ fn verify_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: wgpu::Tex
             },
             texture.size(),
         );
-        queue.submit([encoder.finish()]);
+        queue.submit([encoder.finish()]).unwrap();
         buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        for row in buffer.get_mapped_range(..).unwrap().chunks_exact(256) {
-            assert_eq!(&row[..68], [255, 0, 255, 255].repeat(17));
+        let width = texture.width() as usize * 4;
+        assert_eq!(expected.len(), width * texture.height() as usize);
+        for (row, want) in buffer
+            .get_mapped_range(..)
+            .unwrap()
+            .chunks_exact(256)
+            .zip(expected.chunks_exact(width))
+        {
+            assert_eq!(&row[..width], want);
         }
     }
 }
@@ -283,13 +295,29 @@ fn verify_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: wgpu::Tex
 #[tokio::test]
 #[ignore = "requires external RGBA8 images across two Vulkan processes"]
 async fn child_image_to_wgpu() {
+    check_child("zero_copy_wgpu_texture", &[255, 0, 255, 255].repeat(17 * 9)).await;
+}
+
+fn snapshot_bytes() -> Vec<u8> {
+    (0..37 * 19 * 4).map(|i| (i * 17 + i / 13) as u8).collect()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires external sampled images across two wgpu processes"]
+async fn child_wgpu_snapshot() {
+    check_child("wgpu_snapshot_survives_overwrite", &snapshot_bytes()).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn check_child(producer: &str, expected: &[u8]) {
     use std::{
         os::{fd::OwnedFd, unix::net::UnixDatagram},
         process::{Command, Stdio},
     };
     let (rx, tx) = UnixDatagram::pair().unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "zero_copy_wgpu_texture"])
+        .args(["--ignored", "--exact", producer])
         .env("RGH_IMAGE_CHILD", "1")
         .stdin(Stdio::from(OwnedFd::from(tx)))
         .status()
@@ -306,7 +334,7 @@ async fn child_image_to_wgpu() {
     let (device, queue) = bridge::open(adapter).unwrap();
     // Private socket pair inherited only by the known producer above.
     let texture = unsafe { bridge::Device(&device).import(transfer).unwrap() };
-    verify_texture(&device, &queue, texture);
+    verify_texture(&device, &queue, texture, expected);
 }
 
 #[tokio::test]
@@ -330,7 +358,7 @@ async fn wgpu_snapshot_survives_overwrite() {
         texture_binding_view_dimension: None,
     };
     let src = device.create_texture(&desc);
-    let bytes: Vec<u8> = (0..37 * 19 * 4).map(|i| (i * 17 + i / 13) as u8).collect();
+    let bytes = snapshot_bytes();
     let write = |data: &[u8]| {
         queue.write_texture(
             src.as_image_copy(),
@@ -349,6 +377,15 @@ async fn wgpu_snapshot_survives_overwrite() {
     // complete before the original is overwritten.
     let transfer = unsafe { bridge.export_texture(&queue, &src) }.unwrap();
     write(&vec![0; bytes.len()]);
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("RGH_IMAGE_CHILD").is_some() {
+        use std::os::{fd::AsFd, unix::net::UnixDatagram};
+        queue.submit([]).unwrap();
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let tx = UnixDatagram::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
+        raw_gpu_handle_ash::ipc::send_image(&tx, transfer).unwrap();
+        return;
+    }
     let imported = unsafe { bridge.import(transfer) }.unwrap();
     let dst = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
