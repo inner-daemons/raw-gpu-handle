@@ -1,5 +1,6 @@
 [package]
 name = "demo"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,4 +18,4 @@ tokio = { version = "1.48", features = ["macros", "rt-multi-thread"] }
 metal = "0.32"
 
 [target.'cfg(any(windows,target_os = "linux"))'.dependencies]
-raw-gpu-handle-ipc = { path = "../crates/raw-gpu-handle-ipc" }
+raw-gpu-handle-ipc.workspace = true

@@ -7,6 +7,7 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
+readme.workspace = true
 keywords.workspace = true
 
 [dependencies]
@@ -17,7 +18,7 @@ ash = "0.38"
 thiserror = "2.0"
 
 [target.'cfg(any(windows,target_os = "linux"))'.dependencies]
-raw-gpu-handle-ash = { path = "../raw-gpu-handle-ash" }
+raw-gpu-handle-ash.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 metal = "0.32"
