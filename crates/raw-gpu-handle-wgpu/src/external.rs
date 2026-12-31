@@ -5,6 +5,8 @@ use wgpu::hal::vulkan::Api;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("no Vulkan adapter matches both the source device and driver UUIDs")]
+    NoMatchingAdapter,
     #[error(transparent)]
     Submit(#[from] SubmitError),
     #[error("requires binary external semaphore support on this device")]
@@ -29,6 +31,33 @@ pub enum Error {
     Vulkan(#[from] raw_gpu_handle_ash::Error),
     #[error("buffer exceeds wgpu device limits")]
     TooLarge,
+}
+
+/// Query Vulkan identity without opening a device. Adapter indices and
+/// display names may differ between processes.
+pub fn adapter_id(adapter: &wgpu::Adapter) -> Option<raw_gpu_handle::DeviceId> {
+    let hal = unsafe { adapter.as_hal::<Api>()? };
+    if hal.physical_device_capabilities().properties().api_version < ash::vk::API_VERSION_1_1 {
+        return None;
+    }
+    Some(unsafe {
+        raw_gpu_handle_ash::physical_device_id(
+            hal.shared_instance().raw_instance(),
+            hal.raw_physical_device(),
+        )
+    })
+}
+
+/// Find a matching Vulkan adapter before importing external resources.
+/// Opening it and checking resource-specific capabilities are separate steps.
+pub fn matching_adapter(
+    adapters: &[wgpu::Adapter],
+    source: raw_gpu_handle::DeviceId,
+) -> Result<&wgpu::Adapter, Error> {
+    adapters
+        .iter()
+        .find(|a| adapter_id(a) == Some(source))
+        .ok_or(Error::NoMatchingAdapter)
 }
 
 /// Open a default wgpu device with opaque handle support. Synchronization

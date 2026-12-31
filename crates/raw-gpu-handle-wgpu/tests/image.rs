@@ -297,7 +297,13 @@ async fn child_image_to_wgpu() {
     assert!(status.success());
     rx.set_nonblocking(true).unwrap();
     let transfer = raw_gpu_handle_ash::ipc::receive_image(&rx).unwrap();
-    let (device, queue) = open_device().await;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
+    let adapter = bridge::matching_adapter(&adapters, transfer.descriptor.memory.id).unwrap();
+    let (device, queue) = bridge::open(adapter).unwrap();
     // Private socket pair inherited only by the known producer above.
     let texture = unsafe { bridge::Device(&device).import(transfer).unwrap() };
     verify_texture(&device, &queue, texture);
