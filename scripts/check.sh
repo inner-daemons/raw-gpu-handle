@@ -31,3 +31,7 @@ for kind in binary timeline; do
             -p raw-gpu-handle-ash --test semaphore "${kind}_payload" -- --exact --ignored --nocapture
     fi
 done
+if [[ -n ${RGH_BINARY_ICD:-} ]]; then
+    VK_DRIVER_FILES="$RGH_BINARY_ICD" RGH_QUEUE_EXTERNAL=1 cargo test --locked \
+        -p raw-gpu-handle-wgpu --test queue binary_queue -- --exact --ignored --nocapture
+fi
