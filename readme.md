@@ -121,6 +121,24 @@ enumeration is `physical_device_id`. Matching identifies a candidate, while
 the importer checks allocation compatibility. Neither check authenticates
 an IPC peer.
 
+## Lifetime and error handling
+
+- Keep the Vulkan instance, device and queue alive for the entire operation.
+  Serialize native and wgpu access to the same queue, including callbacks.
+  Finish all uses before dropping an ash allocation. Calling `into_raw`
+  transfers the duty to destroy the buffer or image before freeing its memory.
+- A failed import consumes the transfer. On Linux, Vulkan takes the FD on
+  successful import and Rust closes it on failure. On Windows, Rust closes
+  the local NT handle in either case. Obtain a fresh transfer before retrying.
+- Native snapshot and acquisition submissions retain their command pool,
+  fence and resources until completion or device loss. If waiting on the
+  fence fails, the helper waits for the queue to become idle. Persistent
+  driver errors can block this recovery. The helper reports the original
+  failure even when a later wait succeeds. Treat device loss as terminal.
+- A panic during queue submission can leave completion uncertain. Keep
+  borrowed semaphores and their resources alive until the queue is known
+  to be idle. Never resubmit the same binary wait on a guess.
+
 ## Storage buffers
 
 Use `unsafe { bridge.export_buffer(&queue, &source)? }` to snapshot a fully
