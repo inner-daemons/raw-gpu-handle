@@ -218,3 +218,6 @@ mod tests {
 
 mod image;
 mod storage;
+
+mod queue;
+pub use queue::{Queue, SemaphorePoint, SubmitError};

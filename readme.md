@@ -102,7 +102,7 @@ buffers (RGH1), `send_image` / `receive_image` for images (RGI1 transfer-only, R
 Each receiver rejects mismatched types. Sending consumes the handle even if
 the socket operation fails. The transport does not submit waits or signals. Run
 `cargo run --locked -p demo -- --ipc` to transfer three buffers from a trusted
-child that exits before the parent imports them. Never import untrusted input. Automatic queue synchronization and concurrent sharing remain future work.
+child that exits before the parent imports them. Never import untrusted input. Concurrent access to one allocation requires a separate protocol.
 
 ## Storage buffers
 
@@ -178,6 +178,18 @@ cargo test --locked -p raw-gpu-handle-wgpu --test image child_image_to_wgpu -- -
 ```
 
 ## External synchronization
+
+`raw_gpu_handle_wgpu::Queue(&queue).submit_synced(commands, waits, signals)`
+attaches Vulkan semaphore points to a wgpu submission. This unsafe call
+returns a submission index without waiting for the GPU. Each point names a
+live Vulkan semaphore and a binary payload or timeline value. Waits gate the
+whole submission. Serialize access to the queue and keep the semaphores alive
+until their submissions complete. Do not mix pending HAL registrations with
+this helper. See the [signal and wait test](crates/raw-gpu-handle-wgpu/tests/queue.rs).
+
+Queue synchronization does not perform layout or queue-family transfers.
+The existing snapshot and acquisition helpers still wait for completion.
+
 
 For Vulkan, request `raw_gpu_handle_wgpu::open_with_semaphores` or enable
 `raw_gpu_handle_ash::SEMAPHORE_EXTENSION` on your own device. Check external
