@@ -134,7 +134,7 @@ async fn check_pixels(path: Path) {
             if std::env::var_os("RGH_IMAGE_CHILD").is_some() {
                 use std::os::{fd::AsFd, unix::net::UnixDatagram};
                 let tx = UnixDatagram::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
-                raw_gpu_handle_ash::ipc::send_image(&tx, transfer).unwrap();
+                raw_gpu_handle_ipc::send_image(&tx, transfer).unwrap();
                 return;
             }
             let texture = if path == Path::Direct {
@@ -329,7 +329,7 @@ async fn check_child(producer: &str, expected: &[u8]) {
         .unwrap();
     assert!(status.success());
     rx.set_nonblocking(true).unwrap();
-    let transfer = raw_gpu_handle_ash::ipc::receive_image(&rx).unwrap();
+    let transfer = raw_gpu_handle_ipc::receive_image(&rx).unwrap();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -388,7 +388,7 @@ async fn wgpu_snapshot_survives_overwrite() {
         queue.submit([]).unwrap();
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let tx = UnixDatagram::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
-        raw_gpu_handle_ash::ipc::send_image(&tx, transfer).unwrap();
+        raw_gpu_handle_ipc::send_image(&tx, transfer).unwrap();
         return;
     }
     let imported = unsafe { bridge.import(transfer) }.unwrap();
@@ -473,7 +473,7 @@ async fn shader_reads_snapshot_and_updates_imported_storage() {
     texture.destroy();
     #[cfg(target_os = "linux")]
     let transfer = {
-        use raw_gpu_handle_ash::ipc;
+        use raw_gpu_handle_ipc as ipc;
         let (a, b) = std::os::unix::net::UnixDatagram::pair().unwrap();
         ipc::send_typed(&a, transfer).unwrap();
         ipc::receive_typed::<raw_gpu_handle::vulkan::Storage>(&b).unwrap()

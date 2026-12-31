@@ -105,7 +105,7 @@ fn exercise(kind: Semaphore) {
         let transfer = device.export_semaphore(a, kind).unwrap();
         #[cfg(target_os = "linux")]
         let transfer = {
-            use raw_gpu_handle_ash::ipc;
+            use raw_gpu_handle_ipc as ipc;
             let (tx, rx) = std::os::unix::net::UnixDatagram::pair().unwrap();
             ipc::send_semaphore(&tx, transfer).unwrap();
             ipc::receive_semaphore(&rx).unwrap()

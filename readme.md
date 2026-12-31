@@ -95,7 +95,7 @@ For a new profile, define a distinct owned handle type and specify the format,
 layout, allowed uses, lifetime and synchronization rules. A dma-buf and a
 Vulkan opaque FD have different contracts even though both use file descriptors.
 For IPC, transfer a real OS handle (for example via SCM_RIGHTS), authenticate
-the peer and version the metadata separately. On Linux, `raw_gpu_handle_ipc` (also re-exported as `raw_gpu_handle_ash::ipc`) sends
+the peer and version the metadata separately. On Linux, `raw_gpu_handle_ipc` sends
 one descriptor and one FD per Unix datagram. Use `send` / `receive` for
 buffers (RGH1), `send_image` / `receive_image` for images (RGI1 transfer-only, RGI2 sampleable), and
 `send_semaphore` / `receive_semaphore` for semaphore references (RGS1).

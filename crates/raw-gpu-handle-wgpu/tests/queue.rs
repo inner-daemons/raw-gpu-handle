@@ -197,7 +197,7 @@ fn verify_handoff(
 #[ignore = "requires external semaphore and memory support in separate processes"]
 async fn ipc_binary_handoff() {
     use raw_gpu_handle::Export;
-    use raw_gpu_handle_ash::ipc;
+    use raw_gpu_handle_ipc as ipc;
     use std::{
         os::{
             fd::{AsFd, OwnedFd},

@@ -795,6 +795,7 @@ dependencies = [
  "objc2-metal",
  "raw-gpu-handle",
  "raw-gpu-handle-ash",
+ "raw-gpu-handle-ipc",
  "thiserror",
  "tokio",
  "wgpu",

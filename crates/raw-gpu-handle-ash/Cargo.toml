@@ -10,11 +10,10 @@ license.workspace = true
 readme.workspace = true
 keywords.workspace = true
 
-[dependencies]
-
+[target.'cfg(any(windows,target_os = "linux"))'.dependencies]
 raw-gpu-handle.workspace = true
 ash = "0.38"
 thiserror = "2"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 raw-gpu-handle-ipc.workspace = true
