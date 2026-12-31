@@ -245,3 +245,44 @@ async fn ipc_binary_handoff() {
     let (device, queue) = bridge::open_with_semaphores(adapter).unwrap();
     verify_handoff(&device, &queue, memory, payload, bytes);
 }
+
+#[tokio::test]
+#[ignore = "requires Vulkan with timeline semaphores enabled"]
+async fn timeline_queue() {
+    use wgpu::hal::Device as _;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
+    let (device, queue) = adapters.iter().find_map(|a| bridge::open(a).ok()).unwrap();
+    let hal = unsafe { device.as_hal::<wgpu::hal::vulkan::Api>() }.unwrap();
+    // Allocate an independent fence. wgpu retains exclusive control of its own timeline.
+    let fence = unsafe { hal.create_fence() }.unwrap();
+    let wgpu::hal::vulkan::Fence::TimelineSemaphore(handle) = &fence else {
+        unsafe { hal.destroy_fence(fence) };
+        panic!("wgpu did not enable timeline semaphores");
+    };
+    let point = |n| SemaphorePoint {
+        handle: *handle,
+        payload: Semaphore::Timeline(n),
+    };
+    let commands = || [device.create_command_encoder(&Default::default()).finish()];
+    let synced = bridge::Queue(&queue);
+    // Only this test submits to the queue and the fence outlives both submissions.
+    let index = unsafe {
+        synced.submit_synced(commands(), &[], &[point(3)]).unwrap();
+        synced
+            .submit_synced(commands(), &[point(3)], &[point(7)])
+            .unwrap()
+    };
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .unwrap();
+    let value = unsafe { hal.get_fence_value(&fence) }.unwrap();
+    unsafe { hal.destroy_fence(fence) };
+    assert_eq!(value, 7);
+}
