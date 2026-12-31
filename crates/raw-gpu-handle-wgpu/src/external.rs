@@ -73,7 +73,9 @@ pub fn matching_adapter(
 /// Open a wgpu device with opaque handle support, using the features, limits
 /// and other settings in `desc`. Synchronization extensions are independent
 /// and deliberately not requested. Features or limits that the adapter does
-/// not support are rejected before the device is opened.
+/// not support are rejected before the device is opened. Unlike
+/// `request_device`, raising only a per-vertex or per-fragment storage limit
+/// does not raise the per-shader-stage limit, so set both.
 pub fn open(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
@@ -88,6 +90,21 @@ pub fn open_with_semaphores(
     desc: &wgpu::DeviceDescriptor<'_>,
 ) -> Result<(wgpu::Device, wgpu::Queue), Error> {
     open_with_extensions(adapter, desc, true)
+}
+
+/// An adapter under `STRICT_WEBGPU_COMPLIANCE` reports zero for native-only
+/// limits. Zero them in the request too, as `request_device` does.
+fn match_native_limits<'a>(
+    limits: &wgpu::Limits,
+    desc: &wgpu::DeviceDescriptor<'a>,
+) -> wgpu::DeviceDescriptor<'a> {
+    let mut desc = desc.clone();
+    let mut without_native = limits.clone();
+    without_native.zero_native_only();
+    if without_native == *limits {
+        desc.required_limits.zero_native_only();
+    }
+    desc
 }
 
 /// Opening through the HAL skips the checks made by `request_device`, so
@@ -122,6 +139,7 @@ fn open_with_extensions(
     desc: &wgpu::DeviceDescriptor<'_>,
     sync: bool,
 ) -> Result<(wgpu::Device, wgpu::Queue), Error> {
+    let desc = &match_native_limits(&adapter.limits(), desc);
     let mut extensions = vec![raw_gpu_handle_ash::EXTENSION];
     if sync {
         extensions.push(raw_gpu_handle_ash::SEMAPHORE_EXTENSION)
@@ -238,6 +256,35 @@ mod tests {
             check_descriptor(features, &limits, &desc),
             Err(Error::LimitExceeded {
                 name: "max_buffer_size",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn zeroes_native_limits_only_for_zeroed_adapters() {
+        let features = wgpu::Features::empty();
+        let desc = wgpu::DeviceDescriptor::default();
+        let mut limits = wgpu::Limits::default();
+        assert_eq!(
+            match_native_limits(&limits, &desc).required_limits,
+            desc.required_limits
+        );
+        limits.zero_native_only();
+        assert!(check_descriptor(features, &limits, &desc).is_err());
+        let matched = match_native_limits(&limits, &desc);
+        assert!(check_descriptor(features, &limits, &matched).is_ok());
+    }
+
+    #[test]
+    fn rejects_alignment_below_adapter_minimum() {
+        let limits = wgpu::Limits::default();
+        let mut desc = wgpu::DeviceDescriptor::default();
+        desc.required_limits.min_uniform_buffer_offset_alignment /= 2;
+        assert!(matches!(
+            check_descriptor(wgpu::Features::empty(), &limits, &desc),
+            Err(Error::LimitExceeded {
+                name: "min_uniform_buffer_offset_alignment",
                 ..
             })
         ));
