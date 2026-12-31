@@ -221,6 +221,32 @@ cargo test --locked -p raw-gpu-handle-wgpu --test image child_image_to_wgpu -- -
 cargo test --locked -p raw-gpu-handle-wgpu --test image child_wgpu_snapshot -- --ignored
 ```
 
+### Release verification
+
+Run `./scripts/package.sh` from a clean checkout with current stable Cargo,
+Python 3 and registry access. It builds the four library archives together
+using a temporary registry and checks the licenses and README in each.
+The demo stays private. The dependency order is core, IPC, ash, then wgpu.
+
+The Linux software checks exercise Mesa lavapipe for memory and images
+and SwiftShader for binary semaphore exchange. For physical hardware,
+select the vendor driver and repeat the checks below. Record the OS,
+GPU, driver version and exact command with any failure.
+
+| Runtime | Command | Expected result |
+| --- | --- | --- |
+| Linux or Windows Vulkan | `cargo run --locked -p demo -- --ipc` | Verify 4, 68 and 4096 bytes from a child process |
+| Linux or Windows Vulkan | `cargo test --locked -p raw-gpu-handle-wgpu --test image -- --ignored` | Compare GPU readback with source bytes, including Linux child snapshots where available |
+| macOS Metal | `cargo run --locked -p demo` | Verify both a 37 × 19 texture and a shared buffer |
+| Vulkan with external timelines | Run the mandatory timeline test under External synchronization | Export, import, signal and wait for a timeline value |
+
+Hardware-specific results are separate from CI compilation. Native Metal
+import, Windows handle duplication, physical GPUs and external timeline
+exchange still need hardware verification. A successful local timeline
+test alone establishes no external handle support. The first release
+covers dedicated allocations and the profiles above. Multi-plane video,
+arbitrary suballocations and cross-process Metal sharing have no adapter.
+
 ## External synchronization
 
 For one binary handoff, open both devices with `open_with_semaphores`.
