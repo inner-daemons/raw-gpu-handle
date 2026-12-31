@@ -15,7 +15,7 @@ done
 if [[ ${RGH_VULKAN:-0} == 1 ]]; then
     # Keep capability-specific tests separate. No silent fallback to a
     # software mock or to a different semaphore type.
-    cargo test --locked -p demo -p raw-gpu-handle-wgpu -- --ignored --nocapture --skip two_device_handoff
+    cargo test --locked -p demo -p raw-gpu-handle-wgpu -- --ignored --nocapture --skip two_device_handoff --skip ipc_binary_handoff
 fi
 if [[ ${RGH_METAL:-0} == 1 ]]; then
     [[ $(uname -s) == Darwin ]] || { echo "Metal requires macOS" >&2; exit 1; }
