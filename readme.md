@@ -110,6 +110,12 @@ Use `unsafe { bridge.export_buffer(&queue, &source)? }` to snapshot a fully
 initialized wgpu COPY_SRC buffer, then `unsafe { bridge.import(transfer)? }`
 to acquire that allocation as a writable STORAGE | COPY_SRC | COPY_DST buffer.
 Serialize access to the queue. The original can be reused after export.
+For several buffers, use `bridge.export_buffers(&queue, &[&a, &b])` and
+`bridge.import_buffers(transfers)` under the same safety rules. Both methods
+preserve input order and use a single native fence wait per nonempty batch.
+All imports are consumed on failure. Keep the sources live and prevent
+explicit destruction or mapping until export returns.
+
 For native producers, `create_storage` creates an uninitialized allocation.
 Complete the writes and release queue ownership to EXTERNAL before export.
 A native importer must acquire ownership before use.
@@ -144,7 +150,7 @@ the core `Import` trait in scope. This acquires the image from EXTERNAL,
 transitions to TRANSFER_SRC_OPTIMAL and supplies wgpu's initial state and
 content validity. wgpu then owns the same VkImage and its dedicated memory.
 If you have already imported it into ash on that device, use `acquire_image`.
-These operations wait for the queue to become idle. Exclude all other queue
+These operations wait on a fence for the acquisition submission. Exclude all other queue
 access while importing. No CPU readback or pixel copy is involved.
 
 `create_image` retains the original transfer-only usage. Importing it directly

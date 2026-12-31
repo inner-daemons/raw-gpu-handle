@@ -1,3 +1,4 @@
+use super::queue::submit_native;
 use super::{Api, Device, Error};
 use ash::vk;
 use raw_gpu_handle::{Import, vulkan::ImageTransfer};
@@ -179,49 +180,6 @@ impl Import<raw_gpu_handle::vulkan::Rgba8Image, raw_gpu_handle::vulkan::Opaque> 
     }
 }
 
-// The caller owns exclusive queue access. The pool owns the command buffer
-// and is destroyed on every exit after creation.
-pub(super) unsafe fn submit_native(
-    hal: &wgpu::hal::vulkan::Device,
-    record: impl FnOnce(vk::CommandBuffer),
-) -> Result<(), vk::Result> {
-    struct Pool<'a>(&'a ash::Device, vk::CommandPool);
-    impl Drop for Pool<'_> {
-        fn drop(&mut self) {
-            unsafe { self.0.destroy_command_pool(self.1, None) }
-        }
-    }
-    let raw = hal.raw_device();
-    unsafe {
-        let pool = Pool(
-            raw,
-            raw.create_command_pool(
-                &vk::CommandPoolCreateInfo::default().queue_family_index(hal.queue_family_index()),
-                None,
-            )?,
-        );
-        let cmd = raw.allocate_command_buffers(
-            &vk::CommandBufferAllocateInfo::default()
-                .command_pool(pool.1)
-                .command_buffer_count(1),
-        )?[0];
-        raw.begin_command_buffer(
-            cmd,
-            &vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-        )?;
-        record(cmd);
-        raw.end_command_buffer(cmd)?;
-        let queue = hal.raw_queue();
-        raw.queue_submit(
-            queue,
-            &[vk::SubmitInfo::default().command_buffers(&[cmd])],
-            vk::Fence::null(),
-        )?;
-        raw.queue_wait_idle(queue)
-    }
-}
-
 impl Device<'_> {
     /// Snapshot a wgpu RGBA8Unorm texture into a dedicated sampleable Vulkan
     /// allocation. This makes one GPU copy, releases the new image to EXTERNAL
@@ -273,13 +231,9 @@ impl Device<'_> {
                 state: wgpu::TextureUses::COPY_SRC,
             }),
         );
-        let index = queue.submit([encoder.finish()]).ok_or(Error::Unsupported)?;
-        self.0
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
-                timeout: None,
-            })
-            .map_err(Error::Poll)?;
+        // The native copy follows on this queue. Its fence covers the
+        // earlier transition too, so no intermediate host poll is needed.
+        queue.submit([encoder.finish()]).ok_or(Error::Unsupported)?;
         let src = unsafe { texture.as_hal::<Api>() }.ok_or(Error::Unsupported)?;
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
